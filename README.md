@@ -8,6 +8,14 @@ image generation (ComfyUI / Stable Diffusion).
 用の骨格データを書き出し、画像生成（ComfyUI / Stable Diffusion）の
 ガイドに使います。
 
+## Preview
+
+![3D standing](demo/pm3d-standing.png)
+*3D mannequin (correct 7.5-head proportions) — standing*
+
+![3D lying poses](demo/pm3d-supine_knee_up.png)
+*3D mannequin — supine with knees up (one of the three lying presets)*
+
 ## Status
 
 - **v0.1 (working):** single-file HTML posing tool, OpenPose export.
@@ -44,7 +52,14 @@ python render_mannequin.py --pose supine_knee_up --out supine.png
 Poses: `supine_knee_up`, `side_lying`, `prone`, `standing`.
 Output: white-background PNG, 832×1216.
 
-Demo renders are in `demo/` (standing + three lying poses).
+### Demo images
+
+- [Standing](demo/pm3d-standing.png)
+- [Supine (knees up)](demo/pm3d-supine_knee_up.png)
+- [Side lying](demo/pm3d-side_lying.png)
+- [Prone](demo/pm3d-prone.png)
+
+All outputs are white-background PNGs (832×1216) intended as ComfyUI img2img bases.
 
 ## Design
 
