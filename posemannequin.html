@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>PoseMannequin v0.1 — デッサン人形ポーズツール</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #1a1a1a; color: #e8e8e8; font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif; font-size: 14px; overflow: hidden; }
+  header { padding: 10px 16px; background: #222; border-bottom: 1px solid #444; display: flex; justify-content: space-between; align-items: baseline; }
+  header h1 { font-size: 18px; }
+  header span { font-size: 12px; color: #999; }
+  #main { display: flex; height: calc(100vh - 96px); overflow: hidden; }
+  #canvasWrap { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; background: #111; position: relative; overflow: hidden; }
+  #cv { background: #222; cursor: crosshair; touch-action: none; max-width: 100%; max-height: 100%; }
+  #hint { position: absolute; left: 10px; bottom: 8px; font-size: 12px; color: #888; }
+  #panel { width: 300px; flex-shrink: 0; background: #222; border-left: 1px solid #444; padding: 12px; overflow-y: auto; overflow-x: hidden; }
+  #panel h2 { font-size: 14px; margin: 12px 0 6px; border-bottom: 1px solid #444; padding-bottom: 4px; }
+  #panel h2:first-child { margin-top: 0; }
+  .row { display: flex; align-items: center; margin: 4px 0; gap: 6px; }
+  .row label { width: 64px; flex-shrink: 0; font-size: 12px; color: #bbb; }
+  .row input[type=range] { flex: 1; min-width: 0; }
+  .row .val { width: 42px; text-align: right; font-size: 12px; color: #ddd; }
+  .row select { flex: 1; background: #333; color: #e8e8e8; border: 1px solid #555; padding: 3px; }
+  button { background: #2e6da4; color: #fff; border: none; padding: 7px 10px; margin: 3px 2px 3px 0; cursor: pointer; font-size: 13px; border-radius: 3px; }
+  button:hover { background: #3a7db8; }
+  button.secondary { background: #444; }
+  button.secondary:hover { background: #555; }
+  button.preset { background: #3a5a3a; }
+  button.preset:hover { background: #4a704a; }
+  #presets { padding: 10px 16px; background: #222; border-top: 1px solid #444; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  #presets span { font-size: 12px; color: #999; margin-right: 4px; }
+  #status { font-size: 12px; color: #8f8; margin-top: 8px; min-height: 16px; }
+  #jsonOut { width: 100%; height: 70px; background: #111; color: #9d9; border: 1px solid #444; font-size: 11px; margin-top: 6px; padding: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PoseMannequin v0.1</h1>
+  <span>デッサン人形ポーズツール — OpenPose画像出力（1体版プロトタイプ）</span>
+</header>
+<div id="main">
+  <div id="canvasWrap">
+    <canvas id="cv" width="900" height="620"></canvas>
+    <div id="hint">関節をドラッグしてポーズ付け ／ 骨盤をドラッグで全体移動 ／ ホイールで拡大縮小 ／ 空白ドラッグで表示移動</div>
+  </div>
+  <div id="panel">
+    <h2>関節の角度（度）</h2>
+    <div id="sliders"></div>
+    <h2>肢の奥行き</h2>
+    <div class="row"><label>右腕</label><select id="depthArmR"><option value="0.30">手前</option><option value="0" selected>中央</option><option value="-0.30">奥</option></select></div>
+    <div class="row"><label>左腕</label><select id="depthArmL"><option value="0.30">手前</option><option value="0" selected>中央</option><option value="-0.30">奥</option></select></div>
+    <div class="row"><label>右脚</label><select id="depthLegR"><option value="0.30">手前</option><option value="0" selected>中央</option><option value="-0.30">奥</option></select></div>
+    <div class="row"><label>左脚</label><select id="depthLegL"><option value="0.30">手前</option><option value="0" selected>中央</option><option value="-0.30">奥</option></select></div>
+    <h2>出力</h2>
+    <div class="row"><label>向き</label><select id="orient"><option value="landscape" selected>横 1216×832</option><option value="portrait">縦 832×1216</option></select></div>
+    <div class="row"><label>人物の大きさ</label><input type="range" id="figSize" min="40" max="95" value="70"><span class="val" id="figSizeVal">70%</span></div>
+    <div class="row"><label>体の大きさ</label><input type="range" id="bodyScale" min="70" max="150" value="100"><span class="val" id="bodyScaleVal">100%</span></div>
+    <button id="btnExport">OpenPose画像を出力</button>
+    <button id="btnJSON" class="secondary">JSONをコピー</button>
+    <button id="btnReset" class="secondary">リセット</button>
+    <label style="font-size:12px;color:#bbb"><input type="checkbox" id="showSkel" checked> スケルトン表示</label>
+    <div id="status"></div>
+    <textarea id="jsonOut" readonly placeholder="JSONがここに表示されます"></textarea>
+  </div>
+</div>
+<div id="presets">
+  <span>プリセット：</span>
+  <button class="preset" data-preset="stand">立ち</button>
+  <button class="preset" data-preset="sit">座り</button>
+  <button class="preset" data-preset="lieA">仰向け</button>
+  <button class="preset" data-preset="lieB">横向き</button>
+  <button class="preset" data-preset="lieC">うつ伏せ</button>
+</div>
+<script>
+"use strict";
+/* PoseMannequin v0.1 — 1体版プロトタイプ
+   FK（順運動学）の数学は PC の mannequin_fk.py をそのまま JS に写したもの。
+   寸法は茜の体型（体幹300／頭55／大腿210／脛210／上腕180／前腕170 px）。
+   角度の約束：0度＝まっすぐ、＋＝時計回り（画面座標、x右・y下）。 */
+
+/* ---- 定数 ---- */
+const L_TORSO = 300, L_HEAD = 55, L_THIGH = 210, L_SHIN = 210, L_UPPER = 180, L_FORE = 170;
+/* 股関節・肩のオフセット（Grok詳細仕様 2026-12-07、項3）。
+   導出は採用済みの横たわりキーポイント（mannequin_lie.py）の実測から。
+   参照空間（体幹約370px）での股関節の間隔は約90px、肩の間隔は約110px。
+   道具の体幹300pxへ換算すると股関節の間隔は約74px、肩は約89px。
+   股関節：pelvis_width 74 × 0.42 ＝ 31px（Grok式）。
+   肩：鎖骨長（肩幅の半分 44.5）× 0.9 ＝ 40px（Grok式）。
+   肩の落ち：肩の中点は首から体幹に沿って骨盤側へ約50px（参照空間）→
+   道具空間で約40px。首を起点に腕を出すと手首がこの分だけずれるため、
+   肩の位置にこの落ちも入れる。すべて体幹の大きさ（bodyScale）で伸縮する。 */
+const HIP_OFFSET = 31, SHOULDER_OFFSET = 40, SHOULDER_DROP = 40;
+/* OpenPoseの肢と色（部のPILスケルトンと同一。pose_lie_redo2.py の LIMBS） */
+const LIMBS = [
+  [1, 2, "#ff0055"], [1, 5, "#ff0000"],
+  [2, 3, "#ff5500"], [3, 4, "#ffaa00"],
+  [5, 6, "#ffff00"], [6, 7, "#aaff00"],
+  [1, 8, "#55ff00"], [8, 9, "#00ff00"],
+  [9, 10, "#00ff55"], [1, 11, "#00ffaa"],
+  [11, 12, "#00ffff"], [12, 13, "#00aaff"],
+  [1, 0, "#0055ff"], [0, 14, "#0000ff"],
+  [14, 16, "#5500ff"], [0, 15, "#aa00ff"],
+  [15, 17, "#ff00ff"]
+];
+/* 関節の定義：表示名・スライダーの対象 */
+const ANGLE_DEFS = [
+  ["head", "頭"], ["sho_r", "右肩"], ["sho_l", "左肩"],
+  ["elb_r", "右肘"], ["elb_l", "左肘"],
+  ["hip_r", "右股"], ["hip_l", "左股"],
+  ["knee_r", "右膝"], ["knee_l", "左膝"]
+];
+/* ドラッグ可能な関節点：キーポイント番号 → 操作する角度（または移動） */
+const DRAG_MAP = {
+  0: "head", 1: "torso", 3: "sho_r", 4: "elb_r", 6: "sho_l", 7: "elb_l",
+  9: "hip_r", 10: "knee_r", 12: "hip_l", 13: "knee_l", 8: "pelvis"
+};
+
+/* ---- 状態 ---- */
+const state = {
+  pelvis: { x: 450, y: 380 },
+  torso: -90,           /* 体幹の絶対角度（度）。-90＝上向き（立ち） */
+  angles: { head: 0, sho_r: 8, sho_l: -8, elb_r: 0, elb_l: 0, hip_r: 6, hip_l: -6, knee_r: 0, knee_l: 0 },
+  depth: { arm_r: 0, arm_l: 0, leg_r: 0, leg_l: 0 },
+  view: { scale: 0.55, ox: 60, oy: 40 },  /* 画面表示の倍率とオフセット */
+  orient: "landscape",
+  figSize: 70,
+  showSkel: true,
+  pose: "stand",  /* 読み込んだプリセット名。自動フレーミングの姿勢判定に使う */
+  bodyScale: 1.0,  /* 体幹の長さの倍率。プリセット読み込み時に体幹長から決める */
+  /* 肢の長さ（px）。プリセット読み込み時に参照の実測から決める。
+     参照の腕・脚の長さはプリセットごとにばらつく（仰向けの上腕約173・
+     横向き約157・うつ伏せ約124px）ため、固定の基準長では手首・足首が
+     90〜100pxずれる。参照から測った長さを使うことで往復誤差を抑える。
+     立ち・座りは基準長を使う。 */
+  seg: { head: L_HEAD, upper_r: L_UPPER, fore_r: L_FORE, upper_l: L_UPPER, fore_l: L_FORE, thigh_r: L_THIGH, shin_r: L_SHIN, thigh_l: L_THIGH, shin_l: L_SHIN },
+  /* 股関節・肩の位置（体幹の局所座標で表す）。a は体幹に沿った成分
+     （＋は首方向）、b は体幹に垂直な成分（＋は体幹+90度方向）。
+     プリセット読み込み時に参照から測る。横向きのように肩の線が体幹に
+     垂直でない姿勢では、垂直方向だけのオフセットでは肩が50pxほどずれ、
+     手首までずれるため、2成分で持つ。 */
+  off: {
+    shoR: { a: -SHOULDER_DROP, b: SHOULDER_OFFSET },
+    shoL: { a: -SHOULDER_DROP, b: -SHOULDER_OFFSET },
+    hipR: { a: 0, b: HIP_OFFSET },
+    hipL: { a: 0, b: -HIP_OFFSET }
+  }
+};
+
+/* ---- FK（mannequin_fk.py の chain / fk_pose と同一） ---- */
+function chain(start, baseAbs, turnsLengths) {
+  const pts = [{ x: start.x, y: start.y }];
+  let ang = baseAbs, x = start.x, y = start.y;
+  for (const [turn, len] of turnsLengths) {
+    ang += turn;
+    const r = ang * Math.PI / 180;
+    x += len * Math.cos(r);
+    y += len * Math.sin(r);
+    pts.push({ x, y });
+  }
+  return pts;
+}
+function fkPose() {
+  const a = state.angles, pelvis = state.pelvis, torso = state.torso, S = state.bodyScale;
+  const sp = chain(pelvis, torso, [[0, L_TORSO * S]]);
+  const neck = sp[1];
+  const hd = chain(neck, torso, [[a.head, state.seg.head]]);
+  const nose = hd[1];
+  /* 股関節と肩は、骨盤中点・首そのものではなく、体幹の局所座標で表した
+     オフセット位置が起点になる（Grok詳細仕様 項3を2成分化）。
+     横たわり実測では右股は体幹+90度側、左股は体幹-90度側にある。
+     t は体幹方向、q は体幹+90度方向の単位ベクトル。 */
+  const tr = torso * Math.PI / 180;
+  const tx = Math.cos(tr), ty = Math.sin(tr);
+  const qx = -ty, qy = tx;  /* 体幹+90度方向（画面座標で体幹を時計回りに90度回した向き） */
+  const offPt = (base, o) => ({ x: base.x + tx * o.a + qx * o.b, y: base.y + ty * o.a + qy * o.b });
+  const hipR = offPt(pelvis, state.off.hipR);
+  const hipL = offPt(pelvis, state.off.hipL);
+  const shoR = offPt(neck, state.off.shoR);
+  const shoL = offPt(neck, state.off.shoL);
+  /* 肢の長さは state.seg（プリセット読み込み時に参照から測った実測値）を使う。
+     体幹の倍率（bodyScale）を肢にかけると、参照の腕・脚より50pxほど長くなり
+     手首・足首がずれるため、肢にはかけない。体幹と股関節・肩のオフセットだけが
+     bodyScale で伸縮する。「体の大きさ」スライダーは実質、体幹の長さの調整になる。 */
+  const sg = state.seg;
+  const lr = chain(hipR, torso + 180, [[a.hip_r, sg.thigh_r], [a.knee_r, sg.shin_r]]);
+  const ll = chain(hipL, torso + 180, [[a.hip_l, sg.thigh_l], [a.knee_l, sg.shin_l]]);
+  const ar = chain(shoR, torso + 180, [[a.sho_r, sg.upper_r], [a.elb_r, sg.fore_r]]);
+  const al = chain(shoL, torso + 180, [[a.sho_l, sg.upper_l], [a.elb_l, sg.fore_l]]);
+  const hx = Math.cos((torso + a.head) * Math.PI / 180);
+  const hy = Math.sin((torso + a.head) * Math.PI / 180);
+  const px = -hy, py = hx;
+  const kps = new Array(18).fill(null);
+  kps[0] = nose; kps[1] = neck;
+  kps[2] = shoR; kps[3] = ar[1]; kps[4] = ar[2];
+  kps[5] = shoL; kps[6] = al[1]; kps[7] = al[2];
+  kps[8] = hipR; kps[9] = lr[1]; kps[10] = lr[2];
+  kps[11] = hipL; kps[12] = ll[1]; kps[13] = ll[2];
+  kps[14] = { x: nose.x + px * 12, y: nose.y + py * 12 };
+  kps[15] = { x: nose.x - px * 12, y: nose.y - py * 12 };
+  kps[16] = { x: nose.x + px * 18 - hx * 10, y: nose.y + py * 18 - hy * 10 };
+  kps[17] = { x: nose.x - px * 18 - hx * 10, y: nose.y - py * 18 - hy * 10 };
+  return kps;
+}
+/* 18点キーポイント → 状態（プリセット読み込み用。股関節は左右の中点に寄せる） */
+function keypointsToState(kps) {
+  const mid = (p, q) => ({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 });
+  const angOf = (p, q) => Math.atan2(q.y - p.y, q.x - p.x) * 180 / Math.PI;
+  const norm = d => { while (d > 180) d -= 360; while (d <= -180) d += 360; return d; };
+  const pelvis = mid(kps[8], kps[11]);
+  const torso = angOf(pelvis, kps[1]);
+  /* 体幹長から体の大きさを決める（手描きキーポイントの体幹はFKの300pxより長いため） */
+  const torsoLen = Math.hypot(kps[1].x - pelvis.x, kps[1].y - pelvis.y);
+  state.bodyScale = Math.max(0.7, Math.min(1.5, torsoLen / L_TORSO));
+  /* 肢の長さは参照から測る（プリセットごとにばらつくため固定長では合わない） */
+  const dist = (p, q) => Math.hypot(q.x - p.x, q.y - p.y);
+  state.seg = {
+    head: dist(kps[1], kps[0]),
+    upper_r: dist(kps[2], kps[3]), fore_r: dist(kps[3], kps[4]),
+    upper_l: dist(kps[5], kps[6]), fore_l: dist(kps[6], kps[7]),
+    thigh_r: dist(kps[8], kps[9]), shin_r: dist(kps[9], kps[10]),
+    thigh_l: dist(kps[11], kps[12]), shin_l: dist(kps[12], kps[13])
+  };
+  /* 股関節・肩の位置も参照から測る（体幹の局所座標で2成分）。
+     横向きのように肩の線が体幹に垂直でない姿勢では、垂直方向だけの
+     オフセットでは肩が50pxほどずれる。 */
+  const tux = (kps[1].x - pelvis.x) / torsoLen, tuy = (kps[1].y - pelvis.y) / torsoLen;
+  const qux = -tuy, quy = tux;  /* 体幹+90度方向 */
+  const local = (base, p) => ({
+    a: (p.x - base.x) * tux + (p.y - base.y) * tuy,
+    b: (p.x - base.x) * qux + (p.y - base.y) * quy
+  });
+  state.off = {
+    shoR: local(kps[1], kps[2]), shoL: local(kps[1], kps[5]),
+    hipR: local(pelvis, kps[8]), hipL: local(pelvis, kps[11])
+  };
+  const a = {};
+  a.head = norm(angOf(kps[1], kps[0]) - torso);
+  a.sho_r = norm(angOf(kps[2], kps[3]) - (torso + 180));
+  a.elb_r = norm(angOf(kps[3], kps[4]) - (torso + 180) - a.sho_r);
+  a.sho_l = norm(angOf(kps[5], kps[6]) - (torso + 180));
+  a.elb_l = norm(angOf(kps[6], kps[7]) - (torso + 180) - a.sho_l);
+  /* 脚の角度の起点は骨盤中点ではなく、参照の股関節そのもの（kps[8]・kps[11]）。
+     FKも同じ股関節を起点にするため、往復で膝・足首がずれない。 */
+  a.hip_r = norm(angOf(kps[8], kps[9]) - (torso + 180));
+  a.knee_r = norm(angOf(kps[9], kps[10]) - (torso + 180) - a.hip_r);
+  a.hip_l = norm(angOf(kps[11], kps[12]) - (torso + 180));
+  a.knee_l = norm(angOf(kps[12], kps[13]) - (torso + 180) - a.hip_l);
+  state.pelvis = pelvis;
+  state.torso = torso;
+  state.angles = a;
+}
+
+/* ---- 描画 ---- */
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+function toScreen(p) { return { x: p.x * state.view.scale + state.view.ox, y: p.y * state.view.scale + state.view.oy }; }
+function toPose(sx, sy) { return { x: (sx - state.view.ox) / state.view.scale, y: (sy - state.view.oy) / state.view.scale }; }
+function capsule(a, b, r, color) {
+  const A = toScreen(a), B = toScreen(b);
+  ctx.strokeStyle = color; ctx.lineWidth = Math.max(2, r * 2 * state.view.scale); ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+}
+function ball(p, r, color) {
+  const P = toScreen(p);
+  ctx.fillStyle = color; ctx.beginPath(); ctx.arc(P.x, P.y, Math.max(2, r * state.view.scale), 0, Math.PI * 2); ctx.fill();
+}
+function shade(depth) {
+  const f = 0.55 + (depth + 0.30) / 0.60 * 0.45;  /* 奥 -0.30 → 0.55、手前 +0.30 → 1.0 */
+  const v = Math.round(176 * f);
+  return "rgb(" + v + "," + v + "," + v + ")";
+}
+function render() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const k = fkPose();
+  const d = state.depth;
+  const nose = k[0], neck = k[1];
+  const midhip = { x: (k[8].x + k[11].x) / 2, y: (k[8].y + k[11].y) / 2 };
+  const chest = { x: neck.x + (midhip.x - neck.x) * 0.33, y: neck.y + (midhip.y - neck.y) * 0.33 };
+  const waist = { x: neck.x + (midhip.x - neck.x) * 0.66, y: neck.y + (midhip.y - neck.y) * 0.66 };
+  /* 奥行き順に描く（奥→手前）。各肢は [描画関数, 奥行き] の組。 */
+  const layers = [
+    [() => { capsule(k[11], k[12], 32, shade(d.leg_l)); capsule(k[12], k[13], 24, shade(d.leg_l)); ball(k[13], 24, shade(d.leg_l)); }, d.leg_l],
+    [() => { capsule(k[5], k[6], 18, shade(d.arm_l)); capsule(k[6], k[7], 16, shade(d.arm_l)); ball(k[7], 20, shade(d.arm_l)); }, d.arm_l],
+    [() => {
+      capsule(neck, chest, 59, shade(0)); capsule(chest, waist, 41, shade(0)); capsule(waist, midhip, 51, shade(0));
+      ball(midhip, 51, shade(0));
+      ball({ x: (nose.x + neck.x) / 2, y: (nose.y + neck.y) / 2 }, 36, shade(0));
+    }, 0],
+    [() => { capsule(k[8], k[9], 32, shade(d.leg_r)); capsule(k[9], k[10], 24, shade(d.leg_r)); ball(k[10], 24, shade(d.leg_r)); }, d.leg_r],
+    [() => { capsule(k[2], k[3], 18, shade(d.arm_r)); capsule(k[3], k[4], 16, shade(d.arm_r)); ball(k[4], 20, shade(d.arm_r)); }, d.arm_r]
+  ];
+  layers.sort((p, q) => p[1] - q[1]).forEach(([fn]) => fn());
+  /* スケルトン表示（OpenPoseの出力と同じ形） */
+  if (state.showSkel) {
+    for (const [a, b, color] of LIMBS) {
+      if (k[a] && k[b]) {
+        const A = toScreen(k[a]), B = toScreen(k[b]);
+        ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
+      }
+    }
+    k.forEach((p, i) => {
+      if (!p) return;
+      const P = toScreen(p);
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(P.x, P.y, (i === 0 || i === 1) ? 4 : 3.5, 0, Math.PI * 2); ctx.fill();
+    });
+  }
+  /* ドラッグ用ハンドル */
+  const handles = [0, 1, 3, 4, 6, 7, 9, 10, 12, 13];
+  for (const i of handles) {
+    if (!k[i]) continue;
+    const P = toScreen(k[i]);
+    ctx.fillStyle = (dragJoint === i) ? "#ffcc00" : "rgba(255,255,255,0.85)";
+    ctx.strokeStyle = "#222"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(P.x, P.y, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  }
+  const PP = toScreen(state.pelvis);
+  ctx.fillStyle = (dragJoint === 8) ? "#ffcc00" : "rgba(255,255,255,0.85)";
+  ctx.strokeStyle = "#222"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(PP.x, PP.y, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+}
+
+/* ---- ドラッグ操作 ---- */
+let dragJoint = null, dragOffset = { x: 0, y: 0 }, panning = null;
+const norm = d => { while (d > 180) d -= 360; while (d <= -180) d += 360; return d; };
+const clamp = d => Math.max(-170, Math.min(170, d));
+function setAngleFromCursor(kind, cur) {
+  const k = fkPose(), a = state.angles, torso = state.torso;
+  const ang = (p, q) => Math.atan2(q.y - p.y, q.x - p.x) * 180 / Math.PI;
+  if (kind === "pelvis") { state.pelvis = { x: cur.x - dragOffset.x, y: cur.y - dragOffset.y }; return; }
+  if (kind === "torso") { state.torso = ang(state.pelvis, cur); return; }
+  if (kind === "head") { a.head = clamp(norm(ang(k[1], cur) - torso)); return; }
+  if (kind === "sho_r") { a.sho_r = clamp(norm(ang(k[2], cur) - (torso + 180))); return; }
+  if (kind === "elb_r") { a.elb_r = clamp(norm(ang(k[3], cur) - (torso + 180) - a.sho_r)); return; }
+  if (kind === "sho_l") { a.sho_l = clamp(norm(ang(k[5], cur) - (torso + 180))); return; }
+  if (kind === "elb_l") { a.elb_l = clamp(norm(ang(k[6], cur) - (torso + 180) - a.sho_l)); return; }
+  if (kind === "hip_r") { a.hip_r = clamp(norm(ang(k[8], cur) - (torso + 180))); return; }
+  if (kind === "knee_r") { a.knee_r = clamp(norm(ang(k[9], cur) - (torso + 180) - a.hip_r)); return; }
+  if (kind === "hip_l") { a.hip_l = clamp(norm(ang(k[11], cur) - (torso + 180))); return; }
+  if (kind === "knee_l") { a.knee_l = clamp(norm(ang(k[12], cur) - (torso + 180) - a.hip_l)); return; }
+}
+function canvasPos(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+cv.addEventListener("pointerdown", e => {
+  const s = canvasPos(e), k = fkPose();
+  let best = null, bestD = 16;
+  for (const i of [0, 1, 3, 4, 6, 7, 9, 10, 12, 13]) {
+    if (!k[i]) continue;
+    const P = toScreen(k[i]);
+    const dd = Math.hypot(P.x - s.x, P.y - s.y);
+    if (dd < bestD) { bestD = dd; best = i; }
+  }
+  const PP = toScreen(state.pelvis);
+  if (Math.hypot(PP.x - s.x, PP.y - s.y) < 16) best = 8;
+  cv.setPointerCapture(e.pointerId);
+  if (best !== null) {
+    dragJoint = best;
+    if (best === 8) { const p = toPose(s.x, s.y); dragOffset = { x: p.x - state.pelvis.x, y: p.y - state.pelvis.y }; }
+  } else {
+    panning = { x: s.x, y: s.y, ox: state.view.ox, oy: state.view.oy };
+  }
+});
+cv.addEventListener("pointermove", e => {
+  const s = canvasPos(e);
+  if (dragJoint !== null) {
+    setAngleFromCursor(DRAG_MAP[dragJoint], toPose(s.x, s.y));
+    syncSliders(); render();
+  } else if (panning) {
+    state.view.ox = panning.ox + (s.x - panning.x);
+    state.view.oy = panning.oy + (s.y - panning.y);
+    render();
+  }
+});
+cv.addEventListener("pointerup", () => { dragJoint = null; panning = null; render(); });
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  const s = canvasPos(e);
+  const before = toPose(s.x, s.y);
+  state.view.scale = Math.max(0.2, Math.min(2.0, state.view.scale * (e.deltaY < 0 ? 1.1 : 0.9)));
+  const after = toPose(s.x, s.y);
+  state.view.ox += (after.x - before.x) * state.view.scale;
+  state.view.oy += (after.y - before.y) * state.view.scale;
+  render();
+}, { passive: false });
+
+/* ---- スライダー ---- */
+const slidersBox = document.getElementById("sliders");
+for (const [key, label] of ANGLE_DEFS) {
+  const row = document.createElement("div");
+  row.className = "row";
+  row.innerHTML = `<label>${label}</label><input type="range" min="-170" max="170" value="0" data-key="${key}"><span class="val" data-val="${key}">0°</span>`;
+  slidersBox.appendChild(row);
+}
+slidersBox.addEventListener("input", e => {
+  const key = e.target.dataset.key;
+  if (!key) return;
+  state.angles[key] = parseInt(e.target.value, 10);
+  syncSliders(); render();
+});
+function syncSliders() {
+  for (const [key] of ANGLE_DEFS) {
+    const input = slidersBox.querySelector(`input[data-key="${key}"]`);
+    const val = slidersBox.querySelector(`span[data-val="${key}"]`);
+    if (input) input.value = Math.round(state.angles[key]);
+    if (val) val.textContent = Math.round(state.angles[key]) + "°";
+  }
+}
+
+/* ---- プリセット ---- */
+/* 寝転ぶ3姿勢の18点キーポイントは mannequin_lie.py と同一（採用済みの姿勢）。 */
+const LIE_A = [[180, 480], [230, 500], [280, 450], [450, 420], [620, 400], [280, 560], [450, 590], [620, 610], [600, 470], [760, 330], [980, 280], [600, 560], [780, 690], [1000, 760], [168, 470], [192, 470], [156, 490], [204, 490]];
+const LIE_C = [[150, 470], [230, 500], [280, 450], [400, 420], [520, 450], [280, 560], [400, 600], [520, 580], [600, 470], [850, 470], [1050, 480], [600, 560], [850, 560], [1050, 570], [140, 455], [160, 455], [130, 480], [170, 480]];
+/* 横向きは、Aを25度回転させたものではなく、差し替えの作り直しで採用された
+   横向きの骨格（pose_lie_redo.py のB。B3として採用）を使う。
+   回転させたAは斜めの図形になり、生成で接写を繰り返した（2026-12-07の
+   end-to-end検証で8点すべて不採用。人物を50%にしても直らなかった）。
+   B3は水平で、腕は顔の下で前に伸び、脚は左右に開いている。 */
+const LIE_B = [[300, 280], [350, 330], [380, 350], [520, 420], [640, 460], [400, 420], [540, 520], [660, 560], [600, 480], [780, 600], [950, 700], [600, 560], [700, 700], [820, 800], [290, 270], [310, 270], [280, 290], [320, 290]];
+const toKps = arr => arr.map(([x, y]) => ({ x, y }));
+function setDepth(armR, armL, legR, legL) {
+  state.depth = { arm_r: armR, arm_l: armL, leg_r: legR, leg_l: legL };
+  document.getElementById("depthArmR").value = String(armR);
+  document.getElementById("depthArmL").value = String(armL);
+  document.getElementById("depthLegR").value = String(legR);
+  document.getElementById("depthLegL").value = String(legL);
+}
+function fitView() {
+  const k = fkPose().filter(Boolean);
+  const xs = k.map(p => p.x), ys = k.map(p => p.y);
+  const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys);
+  const scale = Math.min((cv.width - 80) / (maxx - minx), (cv.height - 80) / (maxy - miny));
+  state.view.scale = Math.max(0.2, Math.min(2.0, scale));
+  state.view.ox = (cv.width - (minx + maxx) * state.view.scale) / 2;
+  state.view.oy = (cv.height - (miny + maxy) * state.view.scale) / 2;
+}
+function loadPreset(name) {
+  const baseSeg = { head: L_HEAD, upper_r: L_UPPER, fore_r: L_FORE, upper_l: L_UPPER, fore_l: L_FORE, thigh_r: L_THIGH, shin_r: L_SHIN, thigh_l: L_THIGH, shin_l: L_SHIN };
+  state.pose = name;
+  if (name === "stand") {
+    state.pelvis = { x: 416, y: 750 }; state.torso = -90; state.bodyScale = 1.0;
+    state.seg = { ...baseSeg };
+    state.off = {
+      shoR: { a: -SHOULDER_DROP, b: SHOULDER_OFFSET },
+      shoL: { a: -SHOULDER_DROP, b: -SHOULDER_OFFSET },
+      hipR: { a: 0, b: HIP_OFFSET }, hipL: { a: 0, b: -HIP_OFFSET }
+    };
+    state.angles = { head: 0, sho_r: 8, sho_l: -8, elb_r: 0, elb_l: 0, hip_r: 6, hip_l: -6, knee_r: 0, knee_l: 0 };
+    setDepth(0, 0, 0, 0);
+  } else if (name === "sit") {
+    state.pelvis = { x: 500, y: 700 }; state.torso = -90; state.bodyScale = 1.0;
+    state.seg = { ...baseSeg };
+    state.off = {
+      shoR: { a: -SHOULDER_DROP, b: SHOULDER_OFFSET },
+      shoL: { a: -SHOULDER_DROP, b: -SHOULDER_OFFSET },
+      hipR: { a: 0, b: HIP_OFFSET }, hipL: { a: 0, b: -HIP_OFFSET }
+    };
+    state.angles = { head: 0, sho_r: 10, sho_l: -10, elb_r: -20, elb_l: 20, hip_r: -90, hip_l: -90, knee_r: 90, knee_l: 90 };
+    setDepth(0, 0, 0, 0);
+  } else if (name === "lieA" || name === "lieB" || name === "lieC") {
+    const src = name === "lieA" ? LIE_A : name === "lieB" ? LIE_B : LIE_C;
+    keypointsToState(toKps(src));
+    /* 横たわりの4層方式（mannequin_lie.py と同一） */
+    setDepth(0.30, -0.10, 0.10, -0.30);
+  }
+  syncBodyScale(); fitView(); syncSliders(); render();
+}
+function syncBodyScale() {
+  const input = document.getElementById("bodyScale");
+  const val = document.getElementById("bodyScaleVal");
+  if (input) input.value = Math.round(state.bodyScale * 100);
+  if (val) val.textContent = Math.round(state.bodyScale * 100) + "%";
+}
+document.querySelectorAll("button.preset").forEach(b => {
+  b.addEventListener("click", () => loadPreset(b.dataset.preset));
+});
+
+/* ---- パネルの操作 ---- */
+for (const [id, key] of [["depthArmR", "arm_r"], ["depthArmL", "arm_l"], ["depthLegR", "leg_r"], ["depthLegL", "leg_l"]]) {
+  document.getElementById(id).addEventListener("change", e => { state.depth[key] = parseFloat(e.target.value); render(); });
+}
+document.getElementById("orient").addEventListener("change", e => { state.orient = e.target.value; });
+document.getElementById("figSize").addEventListener("input", e => {
+  state.figSize = parseInt(e.target.value, 10);
+  document.getElementById("figSizeVal").textContent = state.figSize + "%";
+});
+document.getElementById("bodyScale").addEventListener("input", e => {
+  state.bodyScale = parseInt(e.target.value, 10) / 100;
+  document.getElementById("bodyScaleVal").textContent = e.target.value + "%";
+  render();
+});
+document.getElementById("showSkel").addEventListener("change", e => { state.showSkel = e.target.checked; render(); });
+document.getElementById("btnReset").addEventListener("click", () => { loadPreset("stand"); setStatus("リセットしました。"); });
+
+/* ---- 出力 ---- */
+function setStatus(msg) { document.getElementById("status").textContent = msg; }
+/* 横たわりの自動フレーミング（Grok詳細仕様 項2）。
+   ズーム倍率は通常の人物の大きさに対する倍率（通常＝1.0）。仰向け0.775・
+   横向き0.80・うつ伏せ0.78（各範囲の中点）。人物の大きさ70%にかけると
+   実質53〜56%になり、上下左右に15%以上の余白が確保される。
+   余白の偏り：仰向けは上側に多め（上げた脚が上端に当たらないように）、
+   うつ伏せは下側に多め（腕が下に伸びやすい）、横向きは左右均等。 */
+const FRAME_ZOOM = { lieA: 0.775, lieB: 0.80, lieC: 0.78 };
+function exportKeypoints() {
+  const k = fkPose();
+  const W = state.orient === "landscape" ? 1216 : 832;
+  const H = state.orient === "landscape" ? 832 : 1216;
+  const pts = k.filter(Boolean);
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys);
+  const isLying = state.pose === "lieA" || state.pose === "lieB" || state.pose === "lieC" ||
+    (maxx - minx) > (maxy - miny);
+  const zoom = FRAME_ZOOM[state.pose] || (isLying ? 0.78 : 1.0);
+  const fit = Math.min(W / (maxx - minx), H / (maxy - miny));
+  const scale = fit * (state.figSize / 100) * zoom;
+  let ox = (W - (minx + maxx) * scale) / 2, oy = (H - (miny + maxy) * scale) / 2;
+  /* 余白の偏り：利用可能な余白（15%を引いた残り）の3分の1だけ寄せる。
+     仰向けは下へ（上側の余白を増やす）、うつ伏せは上へ（下側の余白を増やす）。 */
+  const topMargin = oy + miny * scale, bottomMargin = H - (oy + maxy * scale);
+  if (state.pose === "lieA") oy += Math.max(0, (topMargin - 0.15 * H) / 3);
+  else if (state.pose === "lieC") oy -= Math.max(0, (bottomMargin - 0.15 * H) / 3);
+  const out = k.map(p => p ? { x: p.x * scale + ox, y: p.y * scale + oy } : null);
+  applyRaisedLegOffset(out);
+  return { W, H, kps: out };
+}
+/* 片脚を上げたときの外開き（Grok詳細仕様 項4、仰向けのみ）。
+   大腿の角度が垂直に近い（真上から±30度以内）脚を「上げた脚」とし、
+   膝を体幹に垂直な外側へ18px、足首をその0.6倍（10.8px）開く。
+   外側は、右脚が体幹+90度方向、左脚が体幹-90度方向。18pxは出力画像基準。 */
+function applyRaisedLegOffset(kps) {
+  if (state.pose !== "lieA") return;
+  if (!kps[1] || !kps[8] || !kps[11]) return;
+  const pelvis = { x: (kps[8].x + kps[11].x) / 2, y: (kps[8].y + kps[11].y) / 2 };
+  const tx = kps[1].x - pelvis.x, ty = kps[1].y - pelvis.y;
+  const tl = Math.hypot(tx, ty) || 1;
+  const ux = tx / tl, uy = ty / tl;
+  const qx = -uy, qy = ux;  /* 体幹+90度方向 */
+  const raised = (hip, knee) => {
+    if (!hip || !knee) return false;
+    const ang = Math.atan2(knee.y - hip.y, knee.x - hip.x) * 180 / Math.PI;
+    return ang >= -120 && ang <= -60;
+  };
+  if (raised(kps[8], kps[9])) {
+    if (kps[9]) { kps[9].x += 18 * qx; kps[9].y += 18 * qy; }
+    if (kps[10]) { kps[10].x += 10.8 * qx; kps[10].y += 10.8 * qy; }
+  }
+  if (raised(kps[11], kps[12])) {
+    if (kps[12]) { kps[12].x -= 18 * qx; kps[12].y -= 18 * qy; }
+    if (kps[13]) { kps[13].x -= 10.8 * qx; kps[13].y -= 10.8 * qy; }
+  }
+}
+/* LIMBSの各項目が属する肢の奥行き。体幹・頭・顔は0（中央）。 */
+function limbDepthAt(i) {
+  const d = state.depth;
+  if (i === 2 || i === 3) return d.arm_r;
+  if (i === 4 || i === 5) return d.arm_l;
+  if (i === 7 || i === 8) return d.leg_r;
+  if (i === 10 || i === 11) return d.leg_l;
+  return 0;
+}
+document.getElementById("btnExport").addEventListener("click", () => {
+  const { W, H, kps } = exportKeypoints();
+  const off = document.createElement("canvas");
+  off.width = W; off.height = H;
+  const octx = off.getContext("2d");
+  octx.fillStyle = "#000"; octx.fillRect(0, 0, W, H);
+  /* 線幅と関節円（Grok詳細仕様 項1・項4）。
+     基準線幅は8pxの1.8倍＝14px（最小4px）。奥の肢は0.7倍、手前の肢は1.3倍で、
+     奥行きの値から連続的に決める（奥行き+0.30→1.3倍、-0.30→0.7倍）。
+     描画順は奥→手前で、関節円は最後に描いて必ず最前面にする。 */
+  const BASE_WIDTH = Math.max(4, Math.round(8 * 1.8));
+  const order = LIMBS.map((_, i) => i).sort((p, q) => limbDepthAt(p) - limbDepthAt(q));
+  for (const i of order) {
+    const [a, b, color] = LIMBS[i];
+    if (kps[a] && kps[b]) {
+      const width = Math.max(3, Math.round(BASE_WIDTH * (1 + limbDepthAt(i))));
+      octx.strokeStyle = color; octx.lineWidth = width; octx.lineCap = "round";
+      octx.beginPath(); octx.moveTo(kps[a].x, kps[a].y); octx.lineTo(kps[b].x, kps[b].y); octx.stroke();
+    }
+  }
+  kps.forEach((p) => {
+    if (!p) return;
+    octx.fillStyle = "#fff"; octx.beginPath(); octx.arc(p.x, p.y, 8, 0, Math.PI * 2); octx.fill();
+  });
+  off.toBlob(blob => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "posemannequin-openpose-" + state.orient + ".png";
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setStatus("OpenPose画像を出力しました（" + W + "×" + H + "）。ComfyUIのControlNet-OpenPoseに入ります。");
+  }, "image/png");
+});
+document.getElementById("btnJSON").addEventListener("click", () => {
+  const { kps } = exportKeypoints();
+  const data = {
+    mannequins: [{
+      id: 1,
+      position: { x: Math.round(state.pelvis.x), y: Math.round(state.pelvis.y) },
+      rotation: Math.round(state.torso),
+      joints: Object.fromEntries(Object.entries(state.angles).map(([kk, v]) => [kk, Math.round(v)])),
+      depth: state.depth
+    }],
+    camera: { angle: 0, zoom: 1.0 },
+    keypoints: kps.map(p => p ? [Math.round(p.x), Math.round(p.y)] : null)
+  };
+  const text = JSON.stringify(data, null, 2);
+  document.getElementById("jsonOut").value = text;
+  if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => setStatus("JSONをコピーしました。")).catch(() => setStatus("JSONを表示しました（コピーに失敗）。"));
+  else setStatus("JSONを表示しました。");
+});
+
+/* ---- 初期化 ---- */
+loadPreset("stand");
+
+
+</script>
+</body>
+</html>
