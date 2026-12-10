@@ -32,6 +32,16 @@ image generation (ComfyUI / Stable Diffusion).
   lying poses), standing/supine/side/prone presets, and pose JSON
   export/import (all 53 bone quaternions, morphs, root position,
   camera; round-trip quaternion error < 5e-8 measured).
+- **Phase 2 export (done):** Depth PNG and OpenPose (COCO-18) PNG export
+  straight from the viewer at the current pose/camera (512x768 /
+  832x1216 / 1024x1024). Depth is linear camera-space depth normalized
+  over the body extent (nearest white, background pure black; measured
+  max 244 standing / 248 supine at 832x1216). OpenPose draws the
+  standard palette skeleton on black, 18/18 points measured, face
+  points offset from the head bone. No Blender round-trip needed to
+  produce ControlNet inputs.
+
+![Depth and OpenPose export samples](export-sheet.jpg)
 
 ## v0.1 features
 
