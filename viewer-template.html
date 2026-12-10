@@ -23,6 +23,9 @@ canvas{display:block}</style></head><body>
 <button id="ikSync" type="button">sync target to current</button>
 <div style="font-size:12px">drag the orange sphere, or use sliders</div>
 <hr>
+<label><input id="limitsOn" type="checkbox" checked> joint limits</label>
+<label><input id="groundOn" type="checkbox" checked> ground constraint (sole y&gt;=0)</label>
+<hr>
 <button id="exportPose" type="button">export pose JSON</button>
 <label>import <input id="importPose" type="file" accept="application/json,.json"></label>
 <div id="status" style="font-size:12px"></div></div>
@@ -64,7 +67,11 @@ function applySliders(){
     THREE.MathUtils.degToRad(+fkInputs.y.input.value),
     THREE.MathUtils.degToRad(+fkInputs.z.input.value),'XYZ');
   b.quaternion.copy(restQ[b.name]).multiply(new THREE.Quaternion().setFromEuler(e));
-  for(const a of AXES)fkInputs[a].val.textContent=fkInputs[a].input.value+'°';
+  const r=applyConstraints([b.name]);
+  if(r.clamped.length||r.lift>0)
+    setStatus('limit clamp: '+(r.clamped.join(',')||'-')+
+      (r.lift>0?' / ground lift '+(r.lift*1000).toFixed(0)+'mm':''));
+  syncSliders();
 }
 function syncSliders(){
   const b=currentBone(); if(!b)return;
@@ -93,6 +100,93 @@ function buildFkUi(){
   }
   syncSliders();
 }
+// Joint limits + ground constraint (three-party consensus 2026-12-11):
+// delta-Euler axis clamp (Grok) with anatomical numbers (Gemini, hypothesis
+// values). Hinge axis measured from the GLB rest pose: elbow/knee flexion
+// is local +X for both sides, so no axis guessing. Limits apply after FK
+// input and after IK solving, never inside the analytic IK.
+// Import respects the toggle: ON = re-clamp, OFF = reproduce JSON as-is.
+function limitFor(name){
+  if(name==='pelvis')return{x:[-30,30],y:[-30,30],z:[-20,20]};
+  if(name.startsWith('spine_'))return{x:[-20,25],y:[-20,20],z:[-15,15]};
+  if(name==='neck_01'||name==='head')return{x:[-35,40],y:[-45,45],z:[-25,25]};
+  if(name.startsWith('clavicle_'))return{x:[-20,20],y:[-20,20],z:[-20,20]};
+  if(name.startsWith('upperarm_'))return{x:[-170,170],y:[-90,90],z:[-170,170],cone:160};
+  if(name.startsWith('lowerarm_'))return{x:[-5,145],y:[-30,30],z:[-10,10]};
+  if(name.startsWith('hand_'))return{x:[-75,75],y:[-30,30],z:[-30,30]};
+  if(name.startsWith('thigh_'))return{x:[-120,30],y:[-45,45],z:[-60,60],cone:140};
+  if(name.startsWith('calf_'))return{x:[-5,150],y:[-10,10],z:[-10,10]};
+  if(name.startsWith('foot_'))return{x:[-50,50],y:[-25,25],z:[-25,25]};
+  if(name.startsWith('ball_'))return{x:[-15,65],y:[-15,15],z:[-15,15]};
+  return null;
+}
+function limitsEnabled(){const el=document.getElementById('limitsOn');return !el||el.checked;}
+function groundEnabled(){const el=document.getElementById('groundOn');return !el||el.checked;}
+function clampBone(name){
+  const b=bones[name],lim=limitFor(name);
+  if(!b||!lim||!limitsEnabled())return false;
+  const delta=restQ[name].clone().invert().multiply(b.quaternion);
+  const e=new THREE.Euler().setFromQuaternion(delta,'XYZ');
+  let changed=false;
+  for(const a of AXES){
+    const deg=THREE.MathUtils.radToDeg(e[a]);
+    const c=THREE.MathUtils.clamp(deg,lim[a][0],lim[a][1]);
+    if(Math.abs(c-deg)>1e-6)changed=true;
+    e[a]=THREE.MathUtils.degToRad(c);
+  }
+  let q=new THREE.Quaternion().setFromEuler(e);
+  if(lim.cone){
+    const ang=2*Math.acos(Math.min(1,Math.abs(q.w)));
+    const max=THREE.MathUtils.degToRad(lim.cone);
+    if(ang>max){q=new THREE.Quaternion().slerp(q,max/ang);changed=true;}
+  }
+  if(changed)b.quaternion.copy(restQ[name]).multiply(q).normalize();
+  return changed;
+}
+const SOLE_OFFSET=0.011; // rest ball world y measured from GLB (sole approx)
+function soleMinY(){
+  let m=Infinity;
+  for(const n of ['foot_l','ball_l','foot_r','ball_r'])
+    if(bones[n]){bones[n].updateWorldMatrix(true,false);
+      m=Math.min(m,bones[n].getWorldPosition(new THREE.Vector3()).y);}
+  return m-SOLE_OFFSET;
+}
+function applyGrounding(){
+  if(!groundEnabled()||!bones.Root||!bones.pelvis)return{lift:0,skipped:true};
+  // lying poses: pelvis up (rest-relative) tilted >60deg from world Y
+  bones.pelvis.updateWorldMatrix(true,false);
+  let up=new THREE.Vector3(0,1,0);
+  if(restWorldQ.pelvis){
+    const dq=bones.pelvis.getWorldQuaternion(new THREE.Quaternion())
+      .multiply(restWorldQ.pelvis.clone().invert());
+    up.applyQuaternion(dq);
+  }
+  if(up.y<0.5)return{lift:0,skipped:true};
+  const minY=soleMinY();
+  if(minY>=-0.001)return{lift:0,skipped:false};
+  bones.Root.position.y+=-minY;
+  bones.Root.updateMatrixWorld(true);
+  return{lift:-minY,skipped:false};
+}
+function applyConstraints(names){
+  const clamped=[];
+  for(const n of names||MAJOR)if(clampBone(n))clamped.push(n);
+  const g=applyGrounding();
+  return{clamped,lift:g.lift,groundSkipped:g.skipped};
+}
+function setDeltaDeg(name,x,y,z){
+  const b=bones[name];if(!b)return null;
+  const e=new THREE.Euler(THREE.MathUtils.degToRad(x),
+    THREE.MathUtils.degToRad(y),THREE.MathUtils.degToRad(z),'XYZ');
+  b.quaternion.copy(restQ[name]).multiply(new THREE.Quaternion().setFromEuler(e));
+  return applyConstraints([name]);
+}
+function deltaDeg(name){
+  const delta=restQ[name].clone().invert().multiply(bones[name].quaternion);
+  const e=new THREE.Euler().setFromQuaternion(delta,'XYZ');
+  return{x:THREE.MathUtils.radToDeg(e.x),y:THREE.MathUtils.radToDeg(e.y),
+    z:THREE.MathUtils.radToDeg(e.z)};
+}
 // Analytic two-bone IK (three-party consensus 2026-12-11):
 // chains exclude clavicle/ball (FK), pole = hint vector + swivel angle,
 // output is bone-local quaternion only, so pose JSON format is unchanged.
@@ -115,6 +209,9 @@ function rotateBoneWorld(b,fromDir,toDir){
 function solveIk(chainName,target,swivelDeg){
   const ch=IK_CHAINS[chainName];if(!ch)return null;
   const [A,B,C]=ch.bones.map(n=>bones[n]);if(!A||!B||!C)return null;
+  // foot target floor clamp while dragging (final sole fix is root lift)
+  if(chainName.startsWith('leg_')&&groundEnabled())
+    target=new THREE.Vector3(target.x,Math.max(target.y,0.02),target.z);
   A.updateWorldMatrix(true,true);
   const a=worldPos(A),b=worldPos(B),c=worldPos(C);
   const l1=a.distanceTo(b),l2=b.distanceTo(c);
@@ -144,8 +241,13 @@ function solveIk(chainName,target,swivelDeg){
   rotateBoneWorld(A,b.clone().sub(a).normalize(),bNew.clone().sub(a).normalize());
   const b2=worldPos(B),c2=worldPos(C);
   rotateBoneWorld(B,c2.clone().sub(b2).normalize(),cNew.clone().sub(b2).normalize());
+  // joint limits + grounding after IK (never inside the analytic solve);
+  // error is re-measured after clamping so the status stays honest
+  const con=applyConstraints([A.name,B.name]);
+  C.updateWorldMatrix(true,false);
   const err=worldPos(C).distanceTo(target);
-  return {error:err,clamped:d!==dClamped,l1,l2};
+  return {error:err,clamped:d!==dClamped,l1,l2,
+    limitClamped:con.clamped,groundLift:con.lift};
 }
 function ikTargetFromUi(){
   return new THREE.Vector3(+ikInputs.x.input.value,+ikInputs.y.input.value,+ikInputs.z.input.value);
@@ -156,7 +258,9 @@ function applyIk(){
   const r=solveIk(name,t,+ikInputs.swivel.input.value);
   if(ikTargetMesh)ikTargetMesh.position.copy(t);
   for(const k of Object.keys(ikInputs))ikInputs[k].val.textContent=ikInputs[k].input.value;
-  if(r)setStatus('IK '+name+' err '+(r.error*1000).toFixed(1)+'mm'+(r.clamped?' (target clamped)':''));
+  if(r)setStatus('IK '+name+' err '+(r.error*1000).toFixed(1)+'mm'+(r.clamped?' (target clamped)':'')+
+    (r.limitClamped&&r.limitClamped.length?' limit:'+r.limitClamped.join(','):'')+
+    (r.groundLift>0?' ground lift '+(r.groundLift*1000).toFixed(0)+'mm':''));
   syncSliders();
   return r;
 }
@@ -242,8 +346,11 @@ function importPose(pose){
   if(pose.camera){if(pose.camera.position)cam.position.fromArray(pose.camera.position);
     if(pose.camera.target)controls.target.fromArray(pose.camera.target);
     if(pose.camera.fov){cam.fov=pose.camera.fov;cam.updateProjectionMatrix();}}
+  const con=applyConstraints();
   syncSliders();
-  setStatus('imported '+applied+' bones'+(skipped.length?' / skipped: '+skipped.join(','):''));
+  setStatus('imported '+applied+' bones'+(skipped.length?' / skipped: '+skipped.join(','):'')+
+    (con.clamped.length?' / limit-clamped: '+con.clamped.join(','):'')+
+    (con.lift>0?' / ground lift '+(con.lift*1000).toFixed(0)+'mm':''));
 }
 document.getElementById('resetBone').onclick=()=>{
   const b=currentBone();if(!b)return;
@@ -280,7 +387,8 @@ new GLTFLoader().parse(bin.buffer,'',g=>{
     restWorldQ[n]=bones[n].getWorldQuaternion(new THREE.Quaternion());
   buildFkUi();
   buildIkUi();
-  window.__pm={mesh,bones,scene,exportPose,importPose,restQ,solveIk,IK_CHAINS};
+  window.__pm={mesh,bones,scene,exportPose,importPose,restQ,solveIk,IK_CHAINS,
+    clampBone,applyConstraints,applyGrounding,soleMinY,limitFor,setDeltaDeg,deltaDeg};
   console.log('loaded bones',Object.keys(bones).length,'morphs',Object.keys(names));
   setStatus('loaded '+Object.keys(bones).length+' bones');
 });
@@ -288,7 +396,11 @@ const POSES={standing:[0,0,0],supine:[Math.PI/2,0,Math.PI],
   side:[0,Math.PI/2,0],prone:[-Math.PI/2,0,0]};
 document.getElementById('pose').onchange=e=>{
   const r=POSES[e.target.value];
-  if(bones.Root){bones.Root.rotation.set(r[0],r[1],r[2]);syncSliders();}
+  if(bones.Root){bones.Root.rotation.set(r[0],r[1],r[2]);
+    const g=applyGrounding();
+    setStatus('pose '+e.target.value+(g.skipped?' (ground skipped: lying)':
+      g.lift>0?' ground lift '+(g.lift*1000).toFixed(0)+'mm':''));
+    syncSliders();}
 };
 addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;
   cam.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
