@@ -387,16 +387,21 @@ new GLTFLoader().parse(bin.buffer,'',g=>{
     restWorldQ[n]=bones[n].getWorldQuaternion(new THREE.Quaternion());
   buildFkUi();
   buildIkUi();
-  window.__pm={mesh,bones,scene,exportPose,importPose,restQ,solveIk,IK_CHAINS,
+  window.__pm={mesh,bones,scene,cam,controls,exportPose,importPose,restQ,solveIk,IK_CHAINS,
     clampBone,applyConstraints,applyGrounding,soleMinY,limitFor,setDeltaDeg,deltaDeg};
   console.log('loaded bones',Object.keys(bones).length,'morphs',Object.keys(names));
   setStatus('loaded '+Object.keys(bones).length+' bones');
 });
-const POSES={standing:[0,0,0],supine:[Math.PI/2,0,Math.PI],
-  side:[0,Math.PI/2,0],prone:[-Math.PI/2,0,0]};
+// Pose presets are delta rotations (deg) from the rest pose, like FK
+// sliders. Setting Root.rotation absolutely broke standing, because the
+// GLB rest Root already carries a -90deg X rotation (measured 2026-12-11).
+const POSES={standing:[0,0,0],supine:[-90,0,0],
+  side:[0,0,90],prone:[90,0,0]};
 document.getElementById('pose').onchange=e=>{
   const r=POSES[e.target.value];
-  if(bones.Root){bones.Root.rotation.set(r[0],r[1],r[2]);
+  if(bones.Root){setDeltaDeg('Root',r[0],r[1],r[2]);
+    bones.Root.position.y=restPos.Root.y+(e.target.value==='prone'?0.14:0);
+    bones.Root.updateMatrixWorld(true);
     const g=applyGrounding();
     setStatus('pose '+e.target.value+(g.skipped?' (ground skipped: lying)':
       g.lift>0?' ground lift '+(g.lift*1000).toFixed(0)+'mm':''));
