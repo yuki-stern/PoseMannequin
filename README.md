@@ -16,6 +16,16 @@ image generation (ComfyUI / Stable Diffusion).
   renderer (7.5 heads, Python + trimesh + pyrender) in `3d/`.
   It renders white-background portrait PNGs (832×1216) for use as
   ComfyUI img2img bases.
+- **Phase 1 (done):** continuous MPFB2 base mesh (13,380 vertices,
+  53 bones incl. clavicles and finger joints), 6 body shape keys,
+  Depth / Normal / OpenPose multi-pass output. OpenPose ControlNet
+  generation gate: 8/8 across standing and lying poses
+  (supine / side / prone).
+- **Phase 2 (in progress):** Three.js viewer (`posemannequin-viewer.html`,
+  single file with embedded GLB) with body-shape sliders, FK bone
+  rotation sliders for 23 major bones, and pose JSON export/import
+  (all 53 bone quaternions, morphs, root position, camera).
+  IK, joint limits and ground constraint are next.
 
 ## v0.1 features
 
@@ -44,14 +54,7 @@ python render_mannequin.py --pose supine_knee_up --out supine.png
 Poses: `supine_knee_up`, `side_lying`, `prone`, `standing`.
 Output: white-background PNG, 832×1216.
 
-### Demo images
-
-- [Standing](demo/pm3d-standing.png)
-- [Supine (knees up)](demo/pm3d-supine_knee_up.png)
-- [Side lying](demo/pm3d-side_lying.png)
-- [Prone](demo/pm3d-prone.png)
-
-All outputs are white-background PNGs (832×1216) intended as ComfyUI img2img bases.
+Demo renders are in `demo/` (standing + three lying poses).
 
 ## Design
 
