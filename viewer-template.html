@@ -16,6 +16,13 @@ canvas{display:block}</style></head><body>
 <button id="resetBone" type="button">reset bone</button>
 <button id="resetAll" type="button">reset all</button>
 <hr>
+<label>IK chain <select id="ikChain">
+<option value="arm_l">arm_l</option><option value="arm_r">arm_r</option>
+<option value="leg_l">leg_l</option><option value="leg_r">leg_r</option></select></label>
+<div id="ik"></div>
+<button id="ikSync" type="button">sync target to current</button>
+<div style="font-size:12px">drag the orange sphere, or use sliders</div>
+<hr>
 <button id="exportPose" type="button">export pose JSON</button>
 <label>import <input id="importPose" type="file" accept="application/json,.json"></label>
 <div id="status" style="font-size:12px"></div></div>
@@ -86,6 +93,120 @@ function buildFkUi(){
   }
   syncSliders();
 }
+// Analytic two-bone IK (three-party consensus 2026-12-11):
+// chains exclude clavicle/ball (FK), pole = hint vector + swivel angle,
+// output is bone-local quaternion only, so pose JSON format is unchanged.
+const IK_CHAINS={
+  arm_l:{bones:['upperarm_l','lowerarm_l','hand_l'],pole:[0,0,-1],poleRef:'spine_03'},
+  arm_r:{bones:['upperarm_r','lowerarm_r','hand_r'],pole:[0,0,-1],poleRef:'spine_03'},
+  leg_l:{bones:['thigh_l','calf_l','foot_l'],pole:[0,0,1],poleRef:'pelvis'},
+  leg_r:{bones:['thigh_r','calf_r','foot_r'],pole:[0,0,1],poleRef:'pelvis'}};
+const restWorldQ={};
+const ikInputs={};
+let ikTargetMesh=null;
+function worldPos(b){return b.getWorldPosition(new THREE.Vector3());}
+function rotateBoneWorld(b,fromDir,toDir){
+  const q=new THREE.Quaternion().setFromUnitVectors(fromDir,toDir);
+  const wq=b.getWorldQuaternion(new THREE.Quaternion());
+  const pq=b.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+  b.quaternion.copy(pq.multiply(q.multiply(wq))).normalize();
+  b.updateMatrixWorld(true);
+}
+function solveIk(chainName,target,swivelDeg){
+  const ch=IK_CHAINS[chainName];if(!ch)return null;
+  const [A,B,C]=ch.bones.map(n=>bones[n]);if(!A||!B||!C)return null;
+  A.updateWorldMatrix(true,true);
+  const a=worldPos(A),b=worldPos(B),c=worldPos(C);
+  const l1=a.distanceTo(b),l2=b.distanceTo(c);
+  const toT=target.clone().sub(a);
+  let d=toT.length();
+  const dClamped=THREE.MathUtils.clamp(d,Math.abs(l1-l2)+1e-4,(l1+l2)*0.999);
+  const dir=d>1e-6?toT.clone().divideScalar(d):new THREE.Vector3(0,-1,0);
+  const x=(l1*l1-l2*l2+dClamped*dClamped)/(2*dClamped);
+  const h=Math.sqrt(Math.max(l1*l1-x*x,0));
+  // pole direction: hint rotates with the torso (spine/pelvis) so lying poses
+  // do not flip elbow/knee (Gemini review 2026-12-11), then made
+  // perpendicular to dir and swivelled around dir
+  let pole=new THREE.Vector3(...ch.pole);
+  const ref=bones[ch.poleRef];
+  if(ref&&restWorldQ[ch.poleRef]){
+    ref.updateWorldMatrix(true,false);
+    const dq=ref.getWorldQuaternion(new THREE.Quaternion())
+      .multiply(restWorldQ[ch.poleRef].clone().invert());
+    pole.applyQuaternion(dq);
+  }
+  pole.addScaledVector(dir,-pole.dot(dir));
+  if(pole.lengthSq()<1e-6){pole.copy(b).sub(a);pole.addScaledVector(dir,-pole.dot(dir));}
+  if(pole.lengthSq()<1e-6)pole.set(0,0,1).addScaledVector(dir,-dir.z);
+  pole.normalize().applyAxisAngle(dir,THREE.MathUtils.degToRad(swivelDeg||0));
+  const bNew=a.clone().addScaledVector(dir,x).addScaledVector(pole,h);
+  const cNew=a.clone().addScaledVector(dir,dClamped);
+  rotateBoneWorld(A,b.clone().sub(a).normalize(),bNew.clone().sub(a).normalize());
+  const b2=worldPos(B),c2=worldPos(C);
+  rotateBoneWorld(B,c2.clone().sub(b2).normalize(),cNew.clone().sub(b2).normalize());
+  const err=worldPos(C).distanceTo(target);
+  return {error:err,clamped:d!==dClamped,l1,l2};
+}
+function ikTargetFromUi(){
+  return new THREE.Vector3(+ikInputs.x.input.value,+ikInputs.y.input.value,+ikInputs.z.input.value);
+}
+function applyIk(){
+  const name=document.getElementById('ikChain').value;
+  const t=ikTargetFromUi();
+  const r=solveIk(name,t,+ikInputs.swivel.input.value);
+  if(ikTargetMesh)ikTargetMesh.position.copy(t);
+  for(const k of Object.keys(ikInputs))ikInputs[k].val.textContent=ikInputs[k].input.value;
+  if(r)setStatus('IK '+name+' err '+(r.error*1000).toFixed(1)+'mm'+(r.clamped?' (target clamped)':''));
+  syncSliders();
+  return r;
+}
+function syncIkTarget(){
+  const ch=IK_CHAINS[document.getElementById('ikChain').value];
+  const end=bones[ch.bones[2]];if(!end)return;
+  end.updateWorldMatrix(true,false);
+  const p=worldPos(end);
+  ikInputs.x.input.value=p.x.toFixed(2);ikInputs.y.input.value=p.y.toFixed(2);
+  ikInputs.z.input.value=p.z.toFixed(2);
+  if(ikTargetMesh)ikTargetMesh.position.copy(p);
+  for(const k of Object.keys(ikInputs))ikInputs[k].val.textContent=ikInputs[k].input.value;
+}
+function buildIkUi(){
+  const box=document.getElementById('ik');
+  const defs=[['x',-1.2,1.2,0.01],['y',-0.2,2.0,0.01],['z',-1.2,1.2,0.01],['swivel',-180,180,1]];
+  for(const [k,min,max,step] of defs){
+    const l=document.createElement('label');l.textContent=(k==='swivel'?'swivel°':k.toUpperCase())+' ';
+    const r=document.createElement('input');
+    r.type='range';r.min=min;r.max=max;r.step=step;r.value=0;r.oninput=applyIk;
+    const v=document.createElement('span');v.className='val';v.textContent='0';
+    l.appendChild(r);l.appendChild(v);box.appendChild(l);
+    ikInputs[k]={input:r,val:v};
+  }
+  document.getElementById('ikChain').onchange=syncIkTarget;
+  document.getElementById('ikSync').onclick=syncIkTarget;
+  ikTargetMesh=new THREE.Mesh(new THREE.SphereGeometry(0.03,20,14),
+    new THREE.MeshBasicMaterial({color:0xff8800}));
+  scene.add(ikTargetMesh);
+  // drag the target sphere on a camera-facing plane
+  const ray=new THREE.Raycaster(),plane=new THREE.Plane(),hit=new THREE.Vector3();
+  let dragging=false;
+  renderer.domElement.addEventListener('pointerdown',e=>{
+    const ndc=new THREE.Vector2((e.clientX/innerWidth)*2-1,-(e.clientY/innerHeight)*2+1);
+    ray.setFromCamera(ndc,cam);
+    if(ray.intersectObject(ikTargetMesh).length){
+      dragging=true;controls.enabled=false;
+      plane.setFromNormalAndCoplanarPoint(cam.getWorldDirection(new THREE.Vector3()),ikTargetMesh.position);
+    }});
+  addEventListener('pointermove',e=>{
+    if(!dragging)return;
+    const ndc=new THREE.Vector2((e.clientX/innerWidth)*2-1,-(e.clientY/innerHeight)*2+1);
+    ray.setFromCamera(ndc,cam);
+    if(ray.ray.intersectPlane(plane,hit)){
+      ikInputs.x.input.value=hit.x.toFixed(2);ikInputs.y.input.value=hit.y.toFixed(2);
+      ikInputs.z.input.value=hit.z.toFixed(2);applyIk();
+    }});
+  addEventListener('pointerup',()=>{dragging=false;controls.enabled=true;});
+  syncIkTarget();
+}
 function exportPose(){
   const pose={format:'posemannequin-pose',version:1,
     coordinateSystem:'glTF/Three.js right-handed, Y-up, meters',
@@ -154,8 +275,12 @@ new GLTFLoader().parse(bin.buffer,'',g=>{
     r.oninput=()=>{mesh.morphTargetInfluences[names[name]]=+r.value;};
     l.appendChild(r); box.appendChild(l);
   }
+  g.scene.updateMatrixWorld(true);
+  for(const n of ['spine_03','pelvis'])if(bones[n])
+    restWorldQ[n]=bones[n].getWorldQuaternion(new THREE.Quaternion());
   buildFkUi();
-  window.__pm={mesh,bones,scene,exportPose,importPose,restQ};
+  buildIkUi();
+  window.__pm={mesh,bones,scene,exportPose,importPose,restQ,solveIk,IK_CHAINS};
   console.log('loaded bones',Object.keys(bones).length,'morphs',Object.keys(names));
   setStatus('loaded '+Object.keys(bones).length+' bones');
 });
