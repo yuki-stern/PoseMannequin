@@ -8,6 +8,8 @@ image generation (ComfyUI / Stable Diffusion).
 用の骨格データを書き出し、画像生成（ComfyUI / Stable Diffusion）の
 ガイドに使います。
 
+![PoseMannequin demo: IK drag, step, lying pose](demo.gif)
+
 ## Status
 
 - **v0.1 (working):** single-file HTML posing tool, OpenPose export.
@@ -23,9 +25,13 @@ image generation (ComfyUI / Stable Diffusion).
   (supine / side / prone).
 - **Phase 2 (in progress):** Three.js viewer (`posemannequin-viewer.html`,
   single file with embedded GLB) with body-shape sliders, FK bone
-  rotation sliders for 23 major bones, and pose JSON export/import
-  (all 53 bone quaternions, morphs, root position, camera).
-  IK, joint limits and ground constraint are next.
+  rotation sliders for 23 major bones, analytic two-bone IK for arms
+  and legs (drag the orange target sphere; measured reach error 0 mm
+  for reachable targets), per-joint limits (knees/elbows cannot bend
+  backwards), ground constraint (soles stay at y >= 0, skipped for
+  lying poses), standing/supine/side/prone presets, and pose JSON
+  export/import (all 53 bone quaternions, morphs, root position,
+  camera; round-trip quaternion error < 5e-8 measured).
 
 ## v0.1 features
 
@@ -58,14 +64,16 @@ Demo renders are in `demo/` (standing + three lying poses).
 
 ## Design
 
-PoseMannequin was designed jointly with Grok (xAI) through design
-consultation: the posing model, the FK structure, the proportion system
-(7.5 heads), and the mesh generation approach were worked out together
-with Grok. The implementation is by the author.
+PoseMannequin is designed and code-reviewed in a three-party loop with
+Grok (xAI) and Gemini: algorithm choices (e.g. analytic two-bone IK),
+joint-limit numbers, and bug hunts go through design consultation and
+mutual code review, then get verified by measurement on the actual
+mesh before adoption. The implementation is by the author.
 
-Grok（xAI）との設計相談を通じて共同で設計しています。ポージングの
-仕組み、FK構造、プロポーション体系（7.5頭身）、メッシュ生成の方針は
-Grokと一緒に固めました。実装は作者によるものです。
+Grok（xAI）とGeminiとの三者で設計・コードレビューしながら開発して
+います。アルゴリズム選定や可動域の数値、バグ出しは設計相談と相互
+レビューを通し、実物で実測検証してから採用します。実装は作者に
+よるものです。
 
 ## License
 
