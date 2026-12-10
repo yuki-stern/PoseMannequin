@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<title>PoseMannequin viewer trial</title>
+<style>body{margin:0;font-family:sans-serif;background:#222;color:#eee}
+#ui{position:fixed;left:8px;top:8px;background:rgba(0,0,0,.55);padding:10px;border-radius:8px;max-height:94vh;overflow:auto}
+#ui label{display:block;font-size:12px;margin:4px 0}
+#ui .val{display:inline-block;width:44px;text-align:right}
+#ui button{margin:4px 4px 4px 0}
+canvas{display:block}</style></head><body>
+<div id="ui"><b>PoseMannequin</b><div id="sliders"></div>
+<label>pose <select id="pose"><option>standing</option><option>supine</option>
+<option>side</option><option>prone</option></select></label>
+<hr>
+<label>bone <select id="bone"></select></label>
+<div id="fk"></div>
+<button id="resetBone" type="button">reset bone</button>
+<button id="resetAll" type="button">reset all</button>
+<hr>
+<button id="exportPose" type="button">export pose JSON</button>
+<label>import <input id="importPose" type="file" accept="application/json,.json"></label>
+<div id="status" style="font-size:12px"></div></div>
+<script type="importmap">{"imports":{
+"three":"https://unpkg.com/three@0.160.0/build/three.module.js",
+"three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x333333);
+const cam=new THREE.PerspectiveCamera(40,innerWidth/innerHeight,0.1,50);
+cam.position.set(0,1.0,3.4);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight); document.body.appendChild(renderer.domElement);
+const controls=new OrbitControls(cam,renderer.domElement);
+controls.target.set(0,0.8,0);
+scene.add(new THREE.HemisphereLight(0xffffff,0x444444,1.6));
+const sun=new THREE.DirectionalLight(0xffffff,2.2);
+sun.position.set(2,4,3); scene.add(sun);
+const grid=new THREE.GridHelper(4,20); scene.add(grid);
+const b64=document.getElementById('glb').textContent.trim();
+const bin=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
+let mesh=null, bones={}, restQ={}, restPos={};
+const MAJOR=['Root','pelvis','spine_01','spine_02','spine_03','neck_01','head',
+ 'clavicle_l','upperarm_l','lowerarm_l','hand_l','thigh_l','calf_l','foot_l','ball_l',
+ 'clavicle_r','upperarm_r','lowerarm_r','hand_r','thigh_r','calf_r','foot_r','ball_r'];
+const AXES=['x','y','z'];
+const fkInputs={};
+const statusEl=document.getElementById('status');
+function setStatus(t){statusEl.textContent=t;}
+function currentBone(){return bones[document.getElementById('bone').value];}
+// Slider value = delta rotation (deg, Euler XYZ) applied in bone-local space
+// on top of the rest-pose quaternion: q = restQ * qDelta. 0 deg = rest pose.
+function applySliders(){
+  const b=currentBone(); if(!b)return;
+  const e=new THREE.Euler(
+    THREE.MathUtils.degToRad(+fkInputs.x.input.value),
+    THREE.MathUtils.degToRad(+fkInputs.y.input.value),
+    THREE.MathUtils.degToRad(+fkInputs.z.input.value),'XYZ');
+  b.quaternion.copy(restQ[b.name]).multiply(new THREE.Quaternion().setFromEuler(e));
+  for(const a of AXES)fkInputs[a].val.textContent=fkInputs[a].input.value+'°';
+}
+function syncSliders(){
+  const b=currentBone(); if(!b)return;
+  const delta=restQ[b.name].clone().invert().multiply(b.quaternion);
+  const e=new THREE.Euler().setFromQuaternion(delta,'XYZ');
+  for(const a of AXES){
+    fkInputs[a].input.value=Math.round(THREE.MathUtils.radToDeg(e[a]));
+    fkInputs[a].val.textContent=fkInputs[a].input.value+'°';
+  }
+}
+function buildFkUi(){
+  const sel=document.getElementById('bone');
+  for(const name of MAJOR.filter(n=>bones[n])){
+    const o=document.createElement('option');o.value=name;o.textContent=name;sel.appendChild(o);
+  }
+  sel.value=bones['upperarm_l']?'upperarm_l':sel.options[0].value;
+  sel.onchange=syncSliders;
+  const box=document.getElementById('fk');
+  for(const a of AXES){
+    const l=document.createElement('label');l.textContent=a.toUpperCase()+' ';
+    const r=document.createElement('input');
+    r.type='range';r.min=-180;r.max=180;r.step=1;r.value=0;r.oninput=applySliders;
+    const v=document.createElement('span');v.className='val';v.textContent='0°';
+    l.appendChild(r);l.appendChild(v);box.appendChild(l);
+    fkInputs[a]={input:r,val:v};
+  }
+  syncSliders();
+}
+function exportPose(){
+  const pose={format:'posemannequin-pose',version:1,
+    coordinateSystem:'glTF/Three.js right-handed, Y-up, meters',
+    rotation:'bone-local quaternion [x,y,z,w], absolute (not delta from rest)',
+    bones:{},morphs:{},
+    rootPosition:bones.Root?bones.Root.position.toArray():null,
+    camera:{position:cam.position.toArray(),target:controls.target.toArray(),fov:cam.fov}};
+  for(const name of Object.keys(bones))pose.bones[name]=bones[name].quaternion.toArray();
+  if(mesh)for(const n of Object.keys(mesh.morphTargetDictionary))
+    pose.morphs[n]=mesh.morphTargetInfluences[mesh.morphTargetDictionary[n]];
+  const blob=new Blob([JSON.stringify(pose,null,2)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download='posemannequin-pose.json';a.click();
+  URL.revokeObjectURL(a.href);
+  setStatus('exported '+Object.keys(pose.bones).length+' bones');
+  return pose;
+}
+function importPose(pose){
+  if(!pose||pose.format!=='posemannequin-pose')throw new Error('not a posemannequin-pose file');
+  if(pose.version!==1)throw new Error('unsupported pose version: '+pose.version);
+  let applied=0,skipped=[];
+  for(const [name,q] of Object.entries(pose.bones||{})){
+    if(bones[name]&&Array.isArray(q)&&q.length===4){
+      bones[name].quaternion.fromArray(q).normalize();applied++;
+    }else skipped.push(name);
+  }
+  if(pose.rootPosition&&bones.Root)bones.Root.position.fromArray(pose.rootPosition);
+  if(mesh&&pose.morphs)for(const [n,v] of Object.entries(pose.morphs)){
+    const i=mesh.morphTargetDictionary[n];
+    if(i!==undefined){mesh.morphTargetInfluences[i]=v;
+      const s=document.querySelector('input[data-morph="'+n+'"]');if(s)s.value=v;}
+  }
+  if(pose.camera){if(pose.camera.position)cam.position.fromArray(pose.camera.position);
+    if(pose.camera.target)controls.target.fromArray(pose.camera.target);
+    if(pose.camera.fov){cam.fov=pose.camera.fov;cam.updateProjectionMatrix();}}
+  syncSliders();
+  setStatus('imported '+applied+' bones'+(skipped.length?' / skipped: '+skipped.join(','):''));
+}
+document.getElementById('resetBone').onclick=()=>{
+  const b=currentBone();if(!b)return;
+  b.quaternion.copy(restQ[b.name]);syncSliders();};
+document.getElementById('resetAll').onclick=()=>{
+  for(const n of Object.keys(bones)){
+    bones[n].quaternion.copy(restQ[n]);bones[n].position.copy(restPos[n]);}
+  syncSliders();setStatus('reset to rest pose');};
+document.getElementById('exportPose').onclick=exportPose;
+document.getElementById('importPose').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{importPose(JSON.parse(await f.text()));}
+  catch(err){setStatus('import failed: '+err.message);}
+};
+new GLTFLoader().parse(bin.buffer,'',g=>{
+  scene.add(g.scene);
+  g.scene.traverse(o=>{
+    if(o.isSkinnedMesh){mesh=o;
+      o.material=new THREE.MeshStandardMaterial({color:0x9a9aa2,roughness:0.85});}
+    if(o.isBone){bones[o.name]=o;restQ[o.name]=o.quaternion.clone();restPos[o.name]=o.position.clone();}
+  });
+  const names=mesh.morphTargetDictionary;
+  const box=document.getElementById('sliders');
+  for(const name of Object.keys(names)){
+    const l=document.createElement('label');
+    l.textContent=name+' ';
+    const r=document.createElement('input');
+    r.type='range'; r.min=0; r.max=1; r.step=0.01; r.value=0;r.dataset.morph=name;
+    r.oninput=()=>{mesh.morphTargetInfluences[names[name]]=+r.value;};
+    l.appendChild(r); box.appendChild(l);
+  }
+  buildFkUi();
+  window.__pm={mesh,bones,scene,exportPose,importPose,restQ};
+  console.log('loaded bones',Object.keys(bones).length,'morphs',Object.keys(names));
+  setStatus('loaded '+Object.keys(bones).length+' bones');
+});
+const POSES={standing:[0,0,0],supine:[Math.PI/2,0,Math.PI],
+  side:[0,Math.PI/2,0],prone:[-Math.PI/2,0,0]};
+document.getElementById('pose').onchange=e=>{
+  const r=POSES[e.target.value];
+  if(bones.Root){bones.Root.rotation.set(r[0],r[1],r[2]);syncSliders();}
+};
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;
+  cam.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+renderer.setAnimationLoop(()=>{controls.update();renderer.render(scene,cam);});
+</script>
+<script id="glb" type="text/plain">__GLB_B64__</script>
+</body></html>
