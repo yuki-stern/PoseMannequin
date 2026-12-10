@@ -26,6 +26,14 @@ canvas{display:block}</style></head><body>
 <label><input id="limitsOn" type="checkbox" checked> joint limits</label>
 <label><input id="groundOn" type="checkbox" checked> ground constraint (sole y&gt;=0)</label>
 <hr>
+<hr>
+<label>export size <select id="exportSize">
+<option value="512x768">512x768</option>
+<option value="832x1216" selected>832x1216</option>
+<option value="1024x1024">1024x1024</option></select></label>
+<button id="exportDepth" type="button">export Depth PNG</button>
+<button id="exportOpenPose" type="button">export OpenPose PNG</button>
+<hr>
 <button id="exportPose" type="button">export pose JSON</button>
 <label>import <input id="importPose" type="file" accept="application/json,.json"></label>
 <div id="status" style="font-size:12px"></div></div>
@@ -311,6 +319,160 @@ function buildIkUi(){
   addEventListener('pointerup',()=>{dragging=false;controls.enabled=true;});
   syncIkTarget();
 }
+// Depth / OpenPose PNG export (three-party consensus 2026-12-11):
+// both Gemini and Grok picked this over CDN bundling and swing-twist,
+// because it closes the loop pose -> ControlNet input without Blender.
+// Depth: linear camera-space depth normalized over the body extent
+// (nearest = white, farthest = dark, background = pure black), rendered
+// offscreen at the export size with grid/IK handle hidden.
+// OpenPose: COCO-18 mapping (same bone mapping as phase1_multipass.py),
+// face points offset from the head bone in a neck/shoulder-derived frame
+// (head bone origin sits near the neck base, Gemini review), standard
+// palette, far limbs drawn first.
+const COCO18=[
+ ['nose','head'],['neck','neck_01'],
+ ['r_shoulder','upperarm_r'],['r_elbow','lowerarm_r'],['r_wrist','hand_r'],
+ ['l_shoulder','upperarm_l'],['l_elbow','lowerarm_l'],['l_wrist','hand_l'],
+ ['r_hip','thigh_r'],['r_knee','calf_r'],['r_ankle','foot_r'],
+ ['l_hip','thigh_l'],['l_knee','calf_l'],['l_ankle','foot_l'],
+ ['r_eye',null],['l_eye',null],['r_ear',null],['l_ear',null]];
+const COCO_LIMBS=[[1,2],[1,5],[2,3],[3,4],[5,6],[6,7],[1,8],[8,9],[9,10],
+ [1,11],[11,12],[12,13],[1,0],[0,14],[14,16],[0,15],[15,17],[2,16],[5,17]];
+const COCO_COLORS=[[255,0,0],[255,85,0],[255,170,0],[255,255,0],[170,255,0],
+ [85,255,0],[0,255,0],[0,255,85],[0,255,170],[0,255,255],[0,170,255],
+ [0,85,255],[0,0,255],[85,0,255],[170,0,255],[255,0,255],[255,0,170],[255,0,85]];
+function exportDims(){
+  const v=document.getElementById('exportSize').value.split('x');
+  return{w:+v[0],h:+v[1]};
+}
+function exportCamera(w,h){
+  const c=cam.clone();c.aspect=w/h;c.updateProjectionMatrix();
+  c.position.copy(cam.position);c.lookAt(controls.target);c.updateMatrixWorld(true);
+  return c;
+}
+function boneWorld(name){
+  const b=bones[name];if(!b)return null;
+  b.updateWorldMatrix(true,false);return worldPos(b);
+}
+function cocoPoints(){
+  const pts={};
+  for(const [name,bone] of COCO18)if(bone)pts[name]=boneWorld(bone);
+  // face frame: up = neck->head, side = r_shoulder->l_shoulder,
+  // forward = side x up (toward viewer in rest pose)
+  const head=pts.nose,neck=pts.neck;
+  const up=head.clone().sub(neck);
+  if(up.lengthSq()<1e-8)up.set(0,1,0);up.normalize();
+  let side=pts.l_shoulder.clone().sub(pts.r_shoulder);
+  if(side.lengthSq()<1e-8)side.set(1,0,0);side.normalize();
+  let fwd=new THREE.Vector3().crossVectors(side,up);
+  if(fwd.lengthSq()<1e-8)fwd.set(0,0,1);fwd.normalize();
+  side=new THREE.Vector3().crossVectors(up,fwd).normalize();
+  const at=(u,s,f)=>head.clone().addScaledVector(up,u)
+    .addScaledVector(side,s).addScaledVector(fwd,f);
+  pts.nose=at(0.10,0,0.09);
+  pts.r_eye=at(0.115,-0.032,0.085);pts.l_eye=at(0.115,0.032,0.085);
+  pts.r_ear=at(0.11,-0.075,0.01);pts.l_ear=at(0.11,0.075,0.01);
+  return COCO18.map(([name])=>pts[name]);
+}
+function projectPoints(pts,c,w,h){
+  return pts.map(p=>{
+    if(!p)return null;
+    const v=p.clone().project(c);
+    return{x:(v.x*0.5+0.5)*w,y:(-v.y*0.5+0.5)*h,z:v.z,
+      dist:c.position.distanceTo(p)};
+  });
+}
+function downloadPng(dataUrl,name){
+  const a=document.createElement('a');
+  a.href=dataUrl;a.download=name;a.click();
+}
+function exportOpenPose(download=true){
+  const{w,h}=exportDims();
+  const c=exportCamera(w,h);
+  const proj=projectPoints(cocoPoints(),c,w,h);
+  const cv=document.createElement('canvas');cv.width=w;cv.height=h;
+  const ctx=cv.getContext('2d');
+  ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);
+  const lw=Math.max(2,Math.min(w,h)*0.01);
+  ctx.lineCap='round';
+  // far limbs first so near parts occlude correctly in 2D
+  const limbs=COCO_LIMBS.map(([a,b],i)=>({a,b,i,
+    d:((proj[a]?.dist||0)+(proj[b]?.dist||0))/2}))
+    .sort((p,q)=>q.d-p.d);
+  for(const{a,b,i}of limbs){
+    if(!proj[a]||!proj[b])continue;
+    const col=COCO_COLORS[i%COCO_COLORS.length];
+    ctx.strokeStyle=`rgb(${col[0]},${col[1]},${col[2]})`;
+    ctx.lineWidth=lw;ctx.beginPath();
+    ctx.moveTo(proj[a].x,proj[a].y);ctx.lineTo(proj[b].x,proj[b].y);ctx.stroke();
+  }
+  proj.forEach((p,i)=>{
+    if(!p)return;
+    const col=COCO_COLORS[i%COCO_COLORS.length];
+    ctx.fillStyle=`rgb(${col[0]},${col[1]},${col[2]})`;
+    ctx.beginPath();ctx.arc(p.x,p.y,lw*0.7,0,Math.PI*2);ctx.fill();
+  });
+  const url=cv.toDataURL('image/png');
+  if(download)downloadPng(url,'posemannequin-openpose.png');
+  const ok=proj.filter(p=>p&&isFinite(p.x)&&isFinite(p.y)).length;
+  setStatus('OpenPose PNG '+w+'x'+h+' / '+ok+'/18 points');
+  return{dataUrl:url,width:w,height:h,points:proj,validPoints:ok};
+}
+function exportDepth(download=true){
+  const{w,h}=exportDims();
+  const c=exportCamera(w,h);
+  // body extent from bone camera distances (+-0.12m body thickness margin)
+  let dMin=Infinity,dMax=-Infinity;
+  for(const n of Object.keys(bones)){
+    const p=boneWorld(n);if(!p)continue;
+    const d=c.position.distanceTo(p);
+    dMin=Math.min(dMin,d);dMax=Math.max(dMax,d);
+  }
+  const near=Math.max(0.01,dMin-0.12),far=dMax+0.12;
+  const depthMat=new THREE.ShaderMaterial({
+    uniforms:{uNear:{value:near},uFar:{value:far}},
+    defines:{USE_SKINNING:'',USE_MORPHTARGETS:''},
+    vertexShader:`
+      #include <common>
+      #include <morphtarget_pars_vertex>
+      #include <skinning_pars_vertex>
+      varying float vDist;
+      void main(){
+        #include <begin_vertex>
+        #include <morphtarget_vertex>
+        #include <skinbase_vertex>
+        #include <skinning_vertex>
+        vec4 mv=modelViewMatrix*vec4(transformed,1.0);
+        vDist=-mv.z;
+        gl_Position=projectionMatrix*mv;
+      }`,
+    fragmentShader:`
+      uniform float uNear;uniform float uFar;varying float vDist;
+      void main(){
+        float g=1.0-clamp((vDist-uNear)/(uFar-uNear),0.0,1.0);
+        gl_FragColor=vec4(vec3(g),1.0);
+      }`});
+  const prevSize=new THREE.Vector2();renderer.getSize(prevSize);
+  const prevRatio=renderer.getPixelRatio();
+  const prevBg=scene.background;
+  const gridWas=grid.visible,ikWas=ikTargetMesh?ikTargetMesh.visible:false;
+  grid.visible=false;if(ikTargetMesh)ikTargetMesh.visible=false;
+  scene.background=new THREE.Color(0x000000);
+  scene.overrideMaterial=depthMat;
+  renderer.setPixelRatio(1);renderer.setSize(w,h,false);
+  renderer.render(scene,c);
+  const url=renderer.domElement.toDataURL('image/png');
+  // restore
+  scene.overrideMaterial=null;scene.background=prevBg;
+  grid.visible=gridWas;if(ikTargetMesh)ikTargetMesh.visible=ikWas;
+  renderer.setPixelRatio(prevRatio);
+  renderer.setSize(prevSize.x,prevSize.y,false);
+  renderer.render(scene,cam);
+  depthMat.dispose();
+  if(download)downloadPng(url,'posemannequin-depth.png');
+  setStatus('Depth PNG '+w+'x'+h+' near '+near.toFixed(2)+' far '+far.toFixed(2));
+  return{dataUrl:url,width:w,height:h,near,far};
+}
 function exportPose(){
   const pose={format:'posemannequin-pose',version:1,
     coordinateSystem:'glTF/Three.js right-handed, Y-up, meters',
@@ -360,6 +522,8 @@ document.getElementById('resetAll').onclick=()=>{
     bones[n].quaternion.copy(restQ[n]);bones[n].position.copy(restPos[n]);}
   syncSliders();setStatus('reset to rest pose');};
 document.getElementById('exportPose').onclick=exportPose;
+document.getElementById('exportDepth').onclick=()=>exportDepth(true);
+document.getElementById('exportOpenPose').onclick=()=>exportOpenPose(true);
 document.getElementById('importPose').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
   try{importPose(JSON.parse(await f.text()));}
@@ -388,7 +552,8 @@ new GLTFLoader().parse(bin.buffer,'',g=>{
   buildFkUi();
   buildIkUi();
   window.__pm={mesh,bones,scene,cam,controls,exportPose,importPose,restQ,solveIk,IK_CHAINS,
-    clampBone,applyConstraints,applyGrounding,soleMinY,limitFor,setDeltaDeg,deltaDeg};
+    clampBone,applyConstraints,applyGrounding,soleMinY,limitFor,setDeltaDeg,deltaDeg,
+    exportDepth,exportOpenPose,cocoPoints,renderer,grid};
   console.log('loaded bones',Object.keys(bones).length,'morphs',Object.keys(names));
   setStatus('loaded '+Object.keys(bones).length+' bones');
 });
