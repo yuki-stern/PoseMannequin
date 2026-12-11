@@ -206,3 +206,24 @@ license on publication.
 3. Export OpenPose + Depth + pose JSON in one click, and feed the
    OpenPose PNG to ControlNet in ComfyUI / Stable Diffusion.
    Lying poses switch to the overhead camera automatically.
+
+- **Phase 2 four-party round (measured 2026-12-12):** bundle export
+  (OpenPose PNG + Depth PNG + pose JSON in one click, now sharing one
+  filename stem `posemannequin-<pose>-<camera>-<mm>mm-<timestamp>` and
+  one metadata object: pose, camera preset, prompt viewpoint hint,
+  FOV + 35mm-equivalent focal length, export settings — embedded as a
+  PNG tEXt chunk with IDAT untouched, and in the pose JSON settings),
+  camera FOV presets retuned to span 28-85mm equivalent (wide 46deg =
+  28mm, standard 40deg = ~33mm default unchanged, tele 16deg = 85mm;
+  auto-frame re-runs on switch, bbox height 85.0% and no clipping at
+  all three, camera distance 2.11 / 2.45 / 6.19 m), and a tiptoe sole
+  fix: the toe contact point now carries the toe vertex's lateral
+  offset (+-0.055 m, feet splay outward), cutting the tiptoe ground
+  error from 9.5 mm mesh penetration to -0.6 mm against the skinned
+  mesh minimum (walking 12.7 -> 1.7 mm). Bundle vs individual export
+  verified identical (draw ops, depth render conditions, PNG IDAT) for
+  standing / supine-overhead / sitting; JSON round-trip error 4.7e-8.
+  Browser pixel regression (standing Depth 114,041 px max 244) and
+  ControlNet follow-through for wide/tele remain the pending check.
+
+![Bundle export and FOV presets](phase2-4way-sheet-2026-12-12.jpg)
