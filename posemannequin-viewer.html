@@ -88,9 +88,9 @@ canvas{display:block}</style></head><body>
 <button id="camFront" type="button">front</button>
 <button id="camFit" type="button">auto-frame fit 85%</button>
 <label>camera FOV <select id="camFov">
-<option value="55">wide 55°</option>
-<option value="40" selected>standard 40°</option>
-<option value="25">tele 25°</option></select></label>
+<option value="46">wide 28mm (46°)</option>
+<option value="40" selected>standard 40° (~33mm)</option>
+<option value="16">tele 85mm (16°)</option></select></label>
 <hr>
 <button id="exportPose" type="button">export pose JSON</button>
 <label>import <input id="importPose" type="file" accept="application/json,.json"></label>
@@ -111,6 +111,7 @@ const renderer=new THREE.WebGLRenderer({antialias:true});
 renderer.setSize(innerWidth,innerHeight); document.body.appendChild(renderer.domElement);
 let controls=new OrbitControls(cam,renderer.domElement);
 controls.target.set(0,0.8,0);
+controls.addEventListener('start',()=>{currentCameraPreset='custom';});
 scene.add(new THREE.HemisphereLight(0xffffff,0x444444,1.6));
 const sun=new THREE.DirectionalLight(0xffffff,2.2);
 sun.position.set(2,4,3); scene.add(sun);
@@ -125,6 +126,7 @@ const AXES=['x','y','z'];
 const fkInputs={};
 const statusEl=document.getElementById('status');
 let currentPreset=null;
+let currentCameraPreset='front';
 function setStatus(t){statusEl.textContent=t;}
 function currentBone(){return bones[document.getElementById('bone').value];}
 // Slider value = delta rotation (deg, Euler XYZ) applied in bone-local space
@@ -222,11 +224,17 @@ function clampBone(name){
 // offset vector rotated by its bone's world-quaternion delta from rest,
 // so plantarflexion carries the toe tip down and dorsiflexion carries
 // the heel down. At rest every point sits at y ~= 0.
+// Toe-tip point carries the lateral offset of the actual toe vertex
+// (+-0.055 m from the ball bone, feet splay outward; skinned-mesh
+// measured 2026-12-12). With x=0 the tiptoe sole estimate sat 9.5 mm
+// above the mesh minimum (mesh penetrated the floor after grounding);
+// with the lateral offset the error is -0.6 mm tiptoe / +1.7 mm walking,
+// rest and squatting unchanged (toe point is not the minimum there).
 const SOLE_POINTS=[
   ['foot_l',[0,-0.065,-0.07]],['foot_l',[0,-0.065,0.02]],
-  ['ball_l',[0,-0.011,0.007]],['ball_l',[0,0.003,0.061]],
+  ['ball_l',[0,-0.011,0.007]],['ball_l',[0.055,-0.004,0.057]],
   ['foot_r',[0,-0.065,-0.07]],['foot_r',[0,-0.065,0.02]],
-  ['ball_r',[0,-0.011,0.007]],['ball_r',[0,0.003,0.061]]];
+  ['ball_r',[0,-0.011,0.007]],['ball_r',[-0.055,-0.004,0.057]]];
 function soleMinY(){
   let m=Infinity;
   for(const [n,off] of SOLE_POINTS){
@@ -513,14 +521,76 @@ function downloadPng(dataUrl,name){
 // Round 5: timestamped, preset-tagged filenames so batch exports do not
 // overwrite each other in the downloads folder (previously every export
 // was posemannequin-openpose.png / -depth.png / -pose.json).
-function exportStem(){
+// Four-party round (2026-12-12): one-click bundle shares ONE stem and
+// ONE metadata object across OpenPose PNG / Depth PNG / pose JSON (the
+// old button recomputed the timestamp per file, so a second boundary
+// split the set). Metadata (pose, camera preset, viewpoint hint for
+// prompts, FOV + 35mm-equivalent focal length, export settings) goes
+// into the filename, a PNG tEXt chunk, and the pose JSON settings.
+// Focal length: vertical FOV against a 24 mm frame height,
+// f = 12 / tan(fov/2); presets span 28-85 mm equivalent
+// (46deg=28mm wide, 40deg=33mm standard default unchanged, 16deg=85mm
+// tele), replacing 55/25deg which measured 23/54mm equivalent.
+const VIEWPOINT_HINTS={front:'front view, eye-level camera',
+  overhead:'top-down view from directly above',
+  oblique:'high-angle three-quarter view from above',
+  side:'side profile view',custom:'custom camera angle'};
+function focalMm(fovDeg){
+  return 12/Math.tan(THREE.MathUtils.degToRad(fovDeg/2));}
+function exportMeta(kind){
+  return{tool:'PoseMannequin',kind:kind||'single',
+    pose:currentPreset||document.getElementById('pose')?.value||'pose',
+    cameraPreset:currentCameraPreset,
+    viewpointHint:VIEWPOINT_HINTS[currentCameraPreset]||VIEWPOINT_HINTS.custom,
+    fovDeg:cam.fov,focalMmEquiv:Math.round(focalMm(cam.fov)),
+    exportSize:document.getElementById('exportSize')?.value||null,
+    lineWidth:document.getElementById('lineWidth')?.value||null,
+    faceMode:document.getElementById('faceMode')?.value||null,
+    exportedAt:new Date().toISOString()};
+}
+function exportStem(meta){
+  const m=meta||exportMeta();
   const d=new Date(),p=n=>String(n).padStart(2,'0');
   const ts=d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+
     p(d.getHours())+p(d.getMinutes())+p(d.getSeconds());
-  const tag=currentPreset||document.getElementById('pose')?.value||'pose';
-  return 'posemannequin-'+tag+'-'+ts;
+  return 'posemannequin-'+m.pose+'-'+m.cameraPreset+'-'+
+    m.focalMmEquiv+'mm-'+ts;
 }
-function exportOpenPose(download=true){
+const CRC_TABLE=(()=>{const t=[];
+  for(let n=0;n<256;n++){let c=n;
+    for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0;}
+  return t;})();
+function crc32(bytes){
+  let c=0xFFFFFFFF;
+  for(const b of bytes)c=CRC_TABLE[(c^b)&0xFF]^(c>>>8);
+  return (c^0xFFFFFFFF)>>>0;
+}
+// Insert a tEXt chunk right after IHDR. IDAT (the pixels) is untouched,
+// so ControlNet input pixels are identical with and without metadata.
+function pngWithText(dataUrl,keyword,text){
+  const bin=atob(dataUrl.split(',')[1]);
+  const src=Uint8Array.from(bin,c=>c.charCodeAt(0));
+  if(src.length<33||src[0]!==0x89||src[1]!==0x50)return dataUrl;
+  const ihdrLen=(src[8]<<24)|(src[9]<<16)|(src[10]<<8)|src[11];
+  const insertAt=8+12+ihdrLen;
+  const payload=new TextEncoder().encode(
+    keyword+'\0'+text.replace(/[^\x20-\x7E]/g,'?'));
+  const chunk=new Uint8Array(12+payload.length);
+  const dv=new DataView(chunk.buffer);
+  dv.setUint32(0,payload.length);
+  chunk.set([0x74,0x45,0x58,0x74],4); // 'tEXt'
+  chunk.set(payload,8);
+  dv.setUint32(8+payload.length,crc32(chunk.subarray(4,8+payload.length)));
+  const out=new Uint8Array(src.length+chunk.length);
+  out.set(src.subarray(0,insertAt),0);
+  out.set(chunk,insertAt);
+  out.set(src.subarray(insertAt),insertAt+chunk.length);
+  let b64='';const CH=0x8000;
+  for(let i=0;i<out.length;i+=CH)
+    b64+=String.fromCharCode.apply(null,out.subarray(i,i+CH));
+  return 'data:image/png;base64,'+btoa(b64);
+}
+function exportOpenPose(download=true,opts={}){
   const{w,h}=exportDims();
   const c=exportCamera(w,h);
   const proj=projectPoints(cocoPoints(),c,w,h);
@@ -553,14 +623,16 @@ function exportOpenPose(download=true){
     ctx.fillStyle=`rgb(${col[0]},${col[1]},${col[2]})`;
     ctx.beginPath();ctx.arc(p.x,p.y,lw*0.7,0,Math.PI*2);ctx.fill();
   });
-  const url=cv.toDataURL('image/png');
-  if(download)downloadPng(url,exportStem()+'-openpose.png');
+  const meta=opts.meta||exportMeta('openpose');
+  const url=pngWithText(cv.toDataURL('image/png'),'PoseMannequin',
+    JSON.stringify(meta));
+  if(download)downloadPng(url,(opts.stem||exportStem(meta))+'-openpose.png');
   const ok=proj.filter((p,i)=>p&&!dropped.has(i)&&
     isFinite(p.x)&&isFinite(p.y)).length;
   setStatus('OpenPose PNG '+w+'x'+h+' / '+ok+'/18 points ('+faceMode+')');
-  return{dataUrl:url,width:w,height:h,points:proj,validPoints:ok,faceMode};
+  return{dataUrl:url,width:w,height:h,points:proj,validPoints:ok,faceMode,meta};
 }
-function exportDepth(download=true){
+function exportDepth(download=true,opts={}){
   const{w,h}=exportDims();
   const c=exportCamera(w,h);
   // body extent from bone camera distances (+-0.12m body thickness margin)
@@ -603,7 +675,9 @@ function exportDepth(download=true){
   scene.overrideMaterial=depthMat;
   renderer.setPixelRatio(1);renderer.setSize(w,h,false);
   renderer.render(scene,c);
-  const url=renderer.domElement.toDataURL('image/png');
+  const meta=opts.meta||exportMeta('depth');
+  const url=pngWithText(renderer.domElement.toDataURL('image/png'),
+    'PoseMannequin',JSON.stringify(meta));
   // restore
   scene.overrideMaterial=null;scene.background=prevBg;
   grid.visible=gridWas;if(ikTargetMesh)ikTargetMesh.visible=ikWas;
@@ -611,9 +685,9 @@ function exportDepth(download=true){
   renderer.setSize(prevSize.x,prevSize.y,false);
   renderer.render(scene,cam);
   depthMat.dispose();
-  if(download)downloadPng(url,exportStem()+'-depth.png');
+  if(download)downloadPng(url,(opts.stem||exportStem(meta))+'-depth.png');
   setStatus('Depth PNG '+w+'x'+h+' near '+near.toFixed(2)+' far '+far.toFixed(2));
-  return{dataUrl:url,width:w,height:h,near,far};
+  return{dataUrl:url,width:w,height:h,near,far,meta};
 }
 // Camera presets + auto-frame (three-party consensus 2026-12-11, measured):
 // supine from the front camera collapses the body axis into the view axis
@@ -669,9 +743,11 @@ function resetControls(){
   controls.dispose();
   controls=new OrbitControls(cam,renderer.domElement);
   controls.target.copy(target);
+  controls.addEventListener('start',()=>{currentCameraPreset='custom';});
   if(window.__pm)window.__pm.controls=controls;
 }
 function setCameraPreset(name){
+  currentCameraPreset=name;
   if(name==='front'){
     cam.up.set(0,1,0);cam.position.set(0,1.0,3.4);
     controls.target.set(0,0.8,0);resetControls();
@@ -711,20 +787,42 @@ function poseData(){
     settings:{preset:currentPreset,
       exportSize:document.getElementById('exportSize')?.value||null,
       lineWidth:document.getElementById('lineWidth')?.value||null,
-      faceMode:document.getElementById('faceMode')?.value||null}};
+      faceMode:document.getElementById('faceMode')?.value||null,
+      // Four-party round (2026-12-12, additive): camera kind + prompt
+      // viewpoint hint + focal length, so the JSON alone says how the
+      // companion PNGs were shot.
+      cameraPreset:currentCameraPreset,
+      viewpointHint:VIEWPOINT_HINTS[currentCameraPreset]||VIEWPOINT_HINTS.custom,
+      fovDeg:cam.fov,focalMmEquiv:Math.round(focalMm(cam.fov))}};
   for(const name of Object.keys(bones))pose.bones[name]=bones[name].quaternion.toArray();
   if(mesh)for(const n of Object.keys(mesh.morphTargetDictionary))
     pose.morphs[n]=mesh.morphTargetInfluences[mesh.morphTargetDictionary[n]];
   return pose;
 }
-function exportPose(){
+function exportPose(opts={}){
   const pose=poseData();
+  if(opts.meta)pose.exportMeta=opts.meta;
   const blob=new Blob([JSON.stringify(pose,null,2)],{type:'application/json'});
   const a=document.createElement('a');
-  a.href=URL.createObjectURL(blob);a.download=exportStem()+'-pose.json';a.click();
+  a.href=URL.createObjectURL(blob);
+  a.download=(opts.stem||exportStem(opts.meta))+'-pose.json';a.click();
   URL.revokeObjectURL(a.href);
   setStatus('exported '+Object.keys(pose.bones).length+' bones');
   return pose;
+}
+// One-click bundle: OpenPose + Depth + pose JSON from the same camera,
+// sharing one filename stem and one metadata object (four-party round
+// 2026-12-12). Each file still comes from the individual export
+// functions, so bundle pixels equal individual-export pixels.
+function exportBoth(){
+  const meta=exportMeta('bundle');
+  const stem=exportStem(meta);
+  const openpose=exportOpenPose(true,{stem,meta});
+  const depth=exportDepth(true,{stem,meta});
+  const pose=exportPose({stem,meta});
+  setStatus('exported bundle '+stem+' (OpenPose + Depth + JSON, '+
+    meta.cameraPreset+' '+meta.focalMmEquiv+'mm)');
+  return{stem,meta,openpose,depth,pose};
 }
 const finiteVec=(v,n)=>Array.isArray(v)&&v.length===n&&v.every(x=>Number.isFinite(x));
 function importPose(pose,opts={}){
@@ -764,6 +862,8 @@ function importPose(pose,opts={}){
     applySel('lineWidth',st.lineWidth);
     applySel('faceMode',st.faceMode);
     currentPreset=typeof st.preset==='string'?st.preset:null;
+    if(typeof st.cameraPreset==='string'&&VIEWPOINT_HINTS[st.cameraPreset])
+      currentCameraPreset=st.cameraPreset;
   }else if(!opts.fromHistory)currentPreset=null;
   const con=applyConstraints();
   syncSliders();
@@ -815,16 +915,16 @@ document.getElementById('resetAll').onclick=()=>{
 document.getElementById('exportPose').onclick=exportPose;
 document.getElementById('exportDepth').onclick=()=>exportDepth(true);
 document.getElementById('exportOpenPose').onclick=()=>exportOpenPose(true);
-document.getElementById('exportBoth').onclick=()=>{
-  exportOpenPose(true);exportDepth(true);exportPose();
-  setStatus('exported OpenPose + Depth PNG + pose JSON (same camera)');};
-// Camera FOV presets (Gemini round-4 priority 2): wide/tele perspective
-// variants on top of auto-frame. Default 40deg is the measured standard,
-// so existing exports are unchanged until the user switches.
+document.getElementById('exportBoth').onclick=()=>exportBoth();
+// Camera FOV presets (Gemini round-4 priority 2; four-party round
+// 2026-12-12 retuned to 28-85mm equivalent): wide/tele perspective
+// variants on top of auto-frame. Default 40deg (~33mm) is the measured
+// standard, so existing exports are unchanged until the user switches.
 document.getElementById('camFov').onchange=e=>{
   cam.fov=+e.target.value;cam.updateProjectionMatrix();
   autoFrame(0.85);
-  setStatus('camera FOV '+cam.fov+'° + auto-frame');};
+  setStatus('camera FOV '+cam.fov+'° (~'+Math.round(focalMm(cam.fov))+
+    'mm) + auto-frame');};
 document.getElementById('camOverhead').onclick=()=>setCameraPreset('overhead');
 document.getElementById('camOblique').onclick=()=>setCameraPreset('oblique');
 document.getElementById('camSide').onclick=()=>setCameraPreset('side');
@@ -861,7 +961,8 @@ new GLTFLoader().parse(bin.buffer,'',g=>{
   buildIkUi();
   window.__pm={mesh,bones,scene,cam,controls,exportPose,importPose,restQ,solveIk,IK_CHAINS,
     clampBone,applyConstraints,applyGrounding,soleMinY,limitFor,setDeltaDeg,deltaDeg,
-    exportDepth,exportOpenPose,cocoPoints,renderer,grid,
+    exportDepth,exportOpenPose,exportBoth,exportMeta,focalMm,pngWithText,
+    cocoPoints,renderer,grid,SOLE_POINTS,
     setCameraPreset,autoFrame,applyPreset,PRESETS,poseData,undoPose,redoPose,commitHistory};
   committedPose=poseData();
   console.log('loaded bones',Object.keys(bones).length,'morphs',Object.keys(names));
