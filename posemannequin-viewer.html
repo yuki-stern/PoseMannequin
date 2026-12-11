@@ -62,6 +62,8 @@ canvas{display:block}</style></head><body>
 <option value="1024x1024">1024x1024</option></select></label>
 <button id="exportDepth" type="button">export Depth PNG</button>
 <button id="exportOpenPose" type="button">export OpenPose PNG</button>
+<label>face points <select id="faceMode"><option value="full">full 18</option>
+<option value="nose">nose only</option><option value="none">none</option></select></label>
 <hr>
 <div style="font-size:12px">camera preset (lying poses: overhead)</div>
 <button id="camOverhead" type="button">overhead</button>
@@ -392,19 +394,51 @@ function boneWorld(name){
   const b=bones[name];if(!b)return null;
   b.updateWorldMatrix(true,false);return worldPos(b);
 }
-function cocoPoints(){
-  const pts={};
-  for(const [name,bone] of COCO18)if(bone)pts[name]=boneWorld(bone);
-  // face frame: up = neck->head, side = r_shoulder->l_shoulder,
-  // forward = side x up (toward viewer in rest pose)
-  const head=pts.nose,neck=pts.neck;
+// Rest-pose face basis, captured at load. The face frame must follow the
+// head bone's own rotation: the previous shoulder-axis frame left the
+// face points exactly unmoved under a +-40deg neck/head turn (measured
+// 2026-12-11), so a head-turn pose exported a front-facing face.
+// Basis vectors are the rest shoulder/neck frame rotated by the head
+// bone's world-quaternion delta from rest; at rest the delta is identity,
+// so rest-pose output is unchanged, and a pure Root rotation (lying
+// poses) rotates the basis exactly as the shoulder frame did.
+let faceBasis0=null;
+function captureFaceBasis(){
+  const head=boneWorld('head'),neck=boneWorld('neck_01');
+  const rs=boneWorld('upperarm_r'),ls=boneWorld('upperarm_l');
+  if(!head||!neck||!rs||!ls)return;
   const up=head.clone().sub(neck);
   if(up.lengthSq()<1e-8)up.set(0,1,0);up.normalize();
-  let side=pts.l_shoulder.clone().sub(pts.r_shoulder);
+  let side=ls.clone().sub(rs);
   if(side.lengthSq()<1e-8)side.set(1,0,0);side.normalize();
   let fwd=new THREE.Vector3().crossVectors(side,up);
   if(fwd.lengthSq()<1e-8)fwd.set(0,0,1);fwd.normalize();
   side=new THREE.Vector3().crossVectors(up,fwd).normalize();
+  faceBasis0={up,side,fwd};
+}
+function cocoPoints(){
+  const pts={};
+  for(const [name,bone] of COCO18)if(bone)pts[name]=boneWorld(bone);
+  const head=pts.nose;
+  let up,side,fwd;
+  if(faceBasis0&&restWorldQ.head&&bones.head){
+    bones.head.updateWorldMatrix(true,false);
+    const dq=bones.head.getWorldQuaternion(new THREE.Quaternion())
+      .multiply(restWorldQ.head.clone().invert());
+    up=faceBasis0.up.clone().applyQuaternion(dq);
+    side=faceBasis0.side.clone().applyQuaternion(dq);
+    fwd=faceBasis0.fwd.clone().applyQuaternion(dq);
+  }else{
+    // fallback before load completes: shoulder-axis frame
+    const neck=pts.neck;
+    up=head.clone().sub(neck);
+    if(up.lengthSq()<1e-8)up.set(0,1,0);up.normalize();
+    side=pts.l_shoulder.clone().sub(pts.r_shoulder);
+    if(side.lengthSq()<1e-8)side.set(1,0,0);side.normalize();
+    fwd=new THREE.Vector3().crossVectors(side,up);
+    if(fwd.lengthSq()<1e-8)fwd.set(0,0,1);fwd.normalize();
+    side=new THREE.Vector3().crossVectors(up,fwd).normalize();
+  }
   const at=(u,s,f)=>head.clone().addScaledVector(up,u)
     .addScaledVector(side,s).addScaledVector(fwd,f);
   pts.nose=at(0.10,0,0.09);
@@ -433,9 +467,15 @@ function exportOpenPose(download=true){
   ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);
   const lw=Math.max(2,Math.min(w,h)*0.01);
   ctx.lineCap='round';
+  // face mode (A/B 2026-12-11): full 18 / nose only / no face points.
+  // Dropped points take their limbs with them; body limbs are untouched.
+  const faceMode=document.getElementById('faceMode')?.value||'full';
+  const dropped=faceMode==='nose'?new Set([14,15,16,17]):
+    faceMode==='none'?new Set([0,14,15,16,17]):new Set();
   // far limbs first so near parts occlude correctly in 2D
   const limbs=COCO_LIMBS.map(([a,b],i)=>({a,b,i,
     d:((proj[a]?.dist||0)+(proj[b]?.dist||0))/2}))
+    .filter(l=>!dropped.has(l.a)&&!dropped.has(l.b))
     .sort((p,q)=>q.d-p.d);
   for(const{a,b,i}of limbs){
     if(!proj[a]||!proj[b])continue;
@@ -445,16 +485,17 @@ function exportOpenPose(download=true){
     ctx.moveTo(proj[a].x,proj[a].y);ctx.lineTo(proj[b].x,proj[b].y);ctx.stroke();
   }
   proj.forEach((p,i)=>{
-    if(!p)return;
+    if(!p||dropped.has(i))return;
     const col=COCO_COLORS[i%COCO_COLORS.length];
     ctx.fillStyle=`rgb(${col[0]},${col[1]},${col[2]})`;
     ctx.beginPath();ctx.arc(p.x,p.y,lw*0.7,0,Math.PI*2);ctx.fill();
   });
   const url=cv.toDataURL('image/png');
   if(download)downloadPng(url,'posemannequin-openpose.png');
-  const ok=proj.filter(p=>p&&isFinite(p.x)&&isFinite(p.y)).length;
-  setStatus('OpenPose PNG '+w+'x'+h+' / '+ok+'/18 points');
-  return{dataUrl:url,width:w,height:h,points:proj,validPoints:ok};
+  const ok=proj.filter((p,i)=>p&&!dropped.has(i)&&
+    isFinite(p.x)&&isFinite(p.y)).length;
+  setStatus('OpenPose PNG '+w+'x'+h+' / '+ok+'/18 points ('+faceMode+')');
+  return{dataUrl:url,width:w,height:h,points:proj,validPoints:ok,faceMode};
 }
 function exportDepth(download=true){
   const{w,h}=exportDims();
@@ -673,8 +714,9 @@ new GLTFLoader().parse(bin.buffer,'',g=>{
     l.appendChild(r); box.appendChild(l);
   }
   g.scene.updateMatrixWorld(true);
-  for(const n of ['spine_03','pelvis'])if(bones[n])
+  for(const n of ['spine_03','pelvis','head'])if(bones[n])
     restWorldQ[n]=bones[n].getWorldQuaternion(new THREE.Quaternion());
+  captureFaceBasis();
   buildFkUi();
   buildIkUi();
   window.__pm={mesh,bones,scene,cam,controls,exportPose,importPose,restQ,solveIk,IK_CHAINS,
