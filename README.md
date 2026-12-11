@@ -177,3 +177,32 @@ license on publication.
   overhead bbox 73.3% x 85.0%, JSON round-trip error 4.7e-8.
 
 ![Pose presets follow-through](cn-test4-sheet-presets.jpg)
+
+- **Phase 2 round 5 (2026-12-12, skeleton-math verified, ControlNet
+  check pending):** FK simulation of the GLB skeleton (validated
+  against round-4 measured values: tiptoe lift 74.7 mm, kneeling knee
+  y 0.051 m) found that the `side` pose was a standing yaw, not
+  side-lying: the Root local-Z delta maps to world Y under the rest
+  -90° X rotation. `side` is now true side-lying (local-Y delta,
+  root +0.16 m, overhead camera); the old behaviour is preserved
+  verbatim as `side_profile`. Six presets added (13 total): squatting
+  (sole error 0.2 mm), one_knee, floor_sitting (grounding now gated
+  off below pelvis y 0.25 m so the pelvis is not floated 50 mm),
+  look_back (feet planted, face forward vector x 0.975), side_lying,
+  prone_propped. Also: undo/redo (Ctrl+Z / Ctrl+Y, 50 snapshots),
+  pose JSON now carries export settings (additive, version stays 1;
+  import validates quaternions/morphs/camera instead of producing
+  NaN), and export filenames are timestamped with the preset name.
+  Existing presets and standing/supine/prone are numerically
+  unchanged in FK simulation; browser regression (Depth 114,041 px
+  max 244, supine bbox 73.3% x 85.0%, JSON round-trip 4.7e-8) and
+  ControlNet follow-through for the six new presets are the pending
+  final check before the 2026-12-24 milestone.
+
+## How to use (viewer)
+
+1. Open `posemannequin-viewer.html` in Chrome (single file, offline).
+2. Pick a pose or preset, or pose manually with FK sliders / IK drag.
+3. Export OpenPose + Depth + pose JSON in one click, and feed the
+   OpenPose PNG to ControlNet in ComfyUI / Stable Diffusion.
+   Lying poses switch to the overhead camera automatically.
