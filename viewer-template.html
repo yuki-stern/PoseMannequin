@@ -39,6 +39,11 @@ canvas{display:block}</style></head><body>
 <div id="ui"><b>PoseMannequin</b><div id="sliders"></div>
 <label>pose <select id="pose"><option>standing</option><option>supine</option>
 <option>side</option><option>prone</option></select></label>
+<label>preset (resets FK) <select id="preset"><option value="">-</option>
+<option>sitting_chair</option><option>arm_raise</option>
+<option>both_arms_up</option><option>kneeling</option>
+<option>lean_forward</option><option>walking</option>
+<option>tiptoe</option></select></label>
 <hr>
 <label>bone <select id="bone"></select></label>
 <div id="fk"></div>
@@ -62,6 +67,11 @@ canvas{display:block}</style></head><body>
 <option value="1024x1024">1024x1024</option></select></label>
 <button id="exportDepth" type="button">export Depth PNG</button>
 <button id="exportOpenPose" type="button">export OpenPose PNG</button>
+<button id="exportBoth" type="button">export OpenPose+Depth+JSON</button>
+<label>line width <select id="lineWidth">
+<option value="0.006">thin</option>
+<option value="0.01" selected>standard</option>
+<option value="0.016">thick</option></select></label>
 <label>face points <select id="faceMode"><option value="full">full 18</option>
 <option value="nose">nose only</option><option value="none">none</option></select></label>
 <hr>
@@ -71,6 +81,10 @@ canvas{display:block}</style></head><body>
 <button id="camSide" type="button">side</button>
 <button id="camFront" type="button">front</button>
 <button id="camFit" type="button">auto-frame fit 85%</button>
+<label>camera FOV <select id="camFov">
+<option value="55">wide 55°</option>
+<option value="40" selected>standard 40°</option>
+<option value="25">tele 25°</option></select></label>
 <hr>
 <button id="exportPose" type="button">export pose JSON</button>
 <label>import <input id="importPose" type="file" accept="application/json,.json"></label>
@@ -191,13 +205,34 @@ function clampBone(name){
   if(changed)b.quaternion.copy(restQ[name]).multiply(q).normalize();
   return changed;
 }
-const SOLE_OFFSET=0.011; // rest ball world y measured from GLB (sole approx)
+// Sole contact points (three-party review 2026-12-11, Gemini): a single
+// fixed offset under the lowest foot/ball bone misplaces the ground by
+// centimetres on tiptoe, because the toe tip extends 0.061 m forward of
+// the ball bone (mesh-measured: toe tip rest z 0.191 vs ball z 0.130,
+// heel back z -0.052, sole min y ~0). Each contact point is a rest-pose
+// offset vector rotated by its bone's world-quaternion delta from rest,
+// so plantarflexion carries the toe tip down and dorsiflexion carries
+// the heel down. At rest every point sits at y ~= 0.
+const SOLE_POINTS=[
+  ['foot_l',[0,-0.065,-0.07]],['foot_l',[0,-0.065,0.02]],
+  ['ball_l',[0,-0.011,0.007]],['ball_l',[0,0.003,0.061]],
+  ['foot_r',[0,-0.065,-0.07]],['foot_r',[0,-0.065,0.02]],
+  ['ball_r',[0,-0.011,0.007]],['ball_r',[0,0.003,0.061]]];
 function soleMinY(){
   let m=Infinity;
-  for(const n of ['foot_l','ball_l','foot_r','ball_r'])
-    if(bones[n]){bones[n].updateWorldMatrix(true,false);
-      m=Math.min(m,bones[n].getWorldPosition(new THREE.Vector3()).y);}
-  return m-SOLE_OFFSET;
+  for(const [n,off] of SOLE_POINTS){
+    const b=bones[n];if(!b)continue;
+    b.updateWorldMatrix(true,false);
+    const p=b.getWorldPosition(new THREE.Vector3());
+    const v=new THREE.Vector3(...off);
+    if(restWorldQ[n]){
+      const dq=b.getWorldQuaternion(new THREE.Quaternion())
+        .multiply(restWorldQ[n].clone().invert());
+      v.applyQuaternion(dq);
+    }
+    m=Math.min(m,p.y+v.y);
+  }
+  return m;
 }
 function applyGrounding(){
   if(!groundEnabled()||!bones.Root||!bones.pelvis)return{lift:0,skipped:true};
@@ -465,7 +500,8 @@ function exportOpenPose(download=true){
   const cv=document.createElement('canvas');cv.width=w;cv.height=h;
   const ctx=cv.getContext('2d');
   ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);
-  const lw=Math.max(2,Math.min(w,h)*0.01);
+  const lwFrac=parseFloat(document.getElementById('lineWidth')?.value||'0.01');
+  const lw=Math.max(2,Math.min(w,h)*lwFrac);
   ctx.lineCap='round';
   // face mode (A/B 2026-12-11): full 18 / nose only / no face points.
   // Dropped points take their limbs with them; body limbs are untouched.
@@ -686,6 +722,16 @@ document.getElementById('resetAll').onclick=()=>{
 document.getElementById('exportPose').onclick=exportPose;
 document.getElementById('exportDepth').onclick=()=>exportDepth(true);
 document.getElementById('exportOpenPose').onclick=()=>exportOpenPose(true);
+document.getElementById('exportBoth').onclick=()=>{
+  exportOpenPose(true);exportDepth(true);exportPose();
+  setStatus('exported OpenPose + Depth PNG + pose JSON (same camera)');};
+// Camera FOV presets (Gemini round-4 priority 2): wide/tele perspective
+// variants on top of auto-frame. Default 40deg is the measured standard,
+// so existing exports are unchanged until the user switches.
+document.getElementById('camFov').onchange=e=>{
+  cam.fov=+e.target.value;cam.updateProjectionMatrix();
+  autoFrame(0.85);
+  setStatus('camera FOV '+cam.fov+'° + auto-frame');};
 document.getElementById('camOverhead').onclick=()=>setCameraPreset('overhead');
 document.getElementById('camOblique').onclick=()=>setCameraPreset('oblique');
 document.getElementById('camSide').onclick=()=>setCameraPreset('side');
@@ -714,7 +760,7 @@ new GLTFLoader().parse(bin.buffer,'',g=>{
     l.appendChild(r); box.appendChild(l);
   }
   g.scene.updateMatrixWorld(true);
-  for(const n of ['spine_03','pelvis','head'])if(bones[n])
+  for(const n of ['spine_03','pelvis','head','foot_l','ball_l','foot_r','ball_r'])if(bones[n])
     restWorldQ[n]=bones[n].getWorldQuaternion(new THREE.Quaternion());
   captureFaceBasis();
   buildFkUi();
@@ -722,7 +768,7 @@ new GLTFLoader().parse(bin.buffer,'',g=>{
   window.__pm={mesh,bones,scene,cam,controls,exportPose,importPose,restQ,solveIk,IK_CHAINS,
     clampBone,applyConstraints,applyGrounding,soleMinY,limitFor,setDeltaDeg,deltaDeg,
     exportDepth,exportOpenPose,cocoPoints,renderer,grid,
-    setCameraPreset,autoFrame};
+    setCameraPreset,autoFrame,applyPreset,PRESETS};
   console.log('loaded bones',Object.keys(bones).length,'morphs',Object.keys(names));
   setStatus('loaded '+Object.keys(bones).length+' bones');
 });
@@ -731,6 +777,78 @@ new GLTFLoader().parse(bin.buffer,'',g=>{
 // GLB rest Root already carries a -90deg X rotation (measured 2026-12-11).
 const POSES={standing:[0,0,0],supine:[-90,0,0],
   side:[0,0,90],prone:[90,0,0]};
+// Practical pose presets (three-party consensus 2026-12-11 round 4:
+// Grok priority presets > UI > tiptoe sole > line width, face-direction
+// work dropped). Each preset is FK delta degrees from rest + root dy +
+// camera, applied after a full reset so it is reproducible. Angles were
+// measured on the mannequin (joint world positions), not guessed:
+// sitting_chair / arm_raise reuse the round-3 measured values
+// (thigh x-85 z-/+20 keeps knees at x +-0.129 m, root -0.377 m puts
+// ankles at y 0.06 m; upperarm_r z-150 raises the wrist to y 1.56 m).
+// kneeling calf x95 (not 135: shin lies on the floor, ankle y 0.08 m,
+// knee y 0.05 m at root -0.37 m). walking is a light stride only;
+// running / big strides were excluded as ControlNet-ambiguous (hypothesis).
+const PRESETS={
+  sitting_chair:{rootDy:-0.377,camera:'front',bones:{
+    thigh_l:[-85,0,20],thigh_r:[-85,0,-20],
+    calf_l:[85,0,10],calf_r:[85,0,-10],
+    upperarm_l:[25,0,10],upperarm_r:[25,0,-10],
+    lowerarm_l:[35,0,0],lowerarm_r:[35,0,0]}},
+  arm_raise:{rootDy:0,camera:'front',bones:{
+    upperarm_r:[0,0,-150],lowerarm_r:[10,0,0]}},
+  both_arms_up:{rootDy:0,camera:'front',bones:{
+    upperarm_l:[0,0,150],upperarm_r:[0,0,-150],
+    lowerarm_l:[10,0,0],lowerarm_r:[10,0,0],head:[-10,0,0]}},
+  kneeling:{rootDy:-0.37,camera:'front',bones:{
+    thigh_l:[0,0,6],thigh_r:[0,0,-6],
+    calf_l:[95,0,0],calf_r:[95,0,0],
+    foot_l:[45,0,0],foot_r:[45,0,0],
+    upperarm_l:[15,0,8],upperarm_r:[15,0,-8],
+    lowerarm_l:[30,0,0],lowerarm_r:[30,0,0]}},
+  lean_forward:{rootDy:0,camera:'front',bones:{
+    pelvis:[-5,0,0],spine_01:[18,0,0],spine_02:[15,0,0],
+    spine_03:[12,0,0],neck_01:[-12,0,0],head:[-8,0,0],
+    upperarm_l:[-15,0,5],upperarm_r:[-15,0,-5],
+    thigh_l:[-8,0,4],thigh_r:[-8,0,-4],calf_l:[8,0,0],calf_r:[8,0,0]}},
+  walking:{rootDy:-0.04,camera:'front',bones:{
+    pelvis:[0,10,0],spine_02:[0,-8,0],
+    thigh_l:[-28,0,11],calf_l:[12,0,0],foot_l:[-8,0,0],
+    thigh_r:[18,0,-11],calf_r:[28,0,0],foot_r:[35,0,0],
+    upperarm_l:[-20,0,5],upperarm_r:[20,0,-5],
+    lowerarm_l:[25,0,0],lowerarm_r:[25,0,0]}},
+  tiptoe:{rootDy:0,camera:'front',bones:{
+    foot_l:[42,0,0],foot_r:[42,0,0],ball_l:[-15,0,0],ball_r:[-15,0,0],
+    upperarm_l:[0,0,45],upperarm_r:[0,0,-45],
+    lowerarm_l:[15,0,0],lowerarm_r:[15,0,0]}}};
+function applyPreset(name){
+  const p=PRESETS[name];if(!p||!bones.Root)return null;
+  for(const n of Object.keys(bones)){
+    bones[n].quaternion.copy(restQ[n]);bones[n].position.copy(restPos[n]);}
+  bones.Root.position.y=restPos.Root.y+p.rootDy;
+  bones.Root.updateMatrixWorld(true);
+  const clamped=[];
+  // Grounding must run once at the end, not per bone: intermediate
+  // half-applied poses (root already lowered, legs not yet bent)
+  // penetrate the floor and each setDeltaDeg would lift the root,
+  // leaving sitting/kneeling floating ~0.37 m (measured 2026-12-11).
+  const gEl=document.getElementById('groundOn');
+  const gWas=gEl?gEl.checked:true;
+  if(gEl)gEl.checked=false;
+  for(const [n,d] of Object.entries(p.bones)){
+    const r=setDeltaDeg(n,d[0],d[1],d[2]);
+    if(r&&r.clamped.length)clamped.push(...r.clamped);
+  }
+  if(gEl)gEl.checked=gWas;
+  const con=applyConstraints();
+  document.getElementById('pose').value='standing';
+  setCameraPreset(p.camera);autoFrame(0.85);
+  syncSliders();
+  setStatus('preset '+name+(clamped.length?' / limit-clamped: '+clamped.join(','):'')+
+    (con.lift>0?' / ground lift '+(con.lift*1000).toFixed(0)+'mm':''));
+  return{preset:name,clamped,groundLift:con.lift,soleY:soleMinY()};
+}
+document.getElementById('preset').onchange=e=>{
+  if(e.target.value)applyPreset(e.target.value);};
 document.getElementById('pose').onchange=e=>{
   const r=POSES[e.target.value];
   if(bones.Root){setDeltaDeg('Root',r[0],r[1],r[2]);
