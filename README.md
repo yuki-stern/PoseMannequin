@@ -118,3 +118,21 @@ license on publication.
   (no Depth ControlNet model installed locally yet).
 
 ![ControlNet follow-through check](cn-test-sheet.jpg)
+
+- **Phase 2 lying-pose follow-through (measured 2026-12-11, round 2):**
+  five camera/prompt variants compared in local ComfyUI (same model,
+  strength 0.9, 832x1216). Overhead camera + auto-frame (skeleton bbox
+  66.1% x 77.0%) with a "from above" prompt followed the skeleton:
+  2 of 3 seeds matched arm/leg angles, 1 seed matched framing only,
+  and a distinctive raised-arm / knee-up pose followed as exported.
+  Oblique 45° followed framing with partial limb match. Side camera
+  and front-camera auto-frame did not follow position/scale (the
+  figure was rotated to fill the portrait frame). The viewer now has
+  camera presets (overhead / oblique / side / front) and an
+  auto-frame fit (3D dolly + pan to 85% bbox, no 2D scaling, so
+  OpenPose and Depth share one camera); choosing a lying pose
+  switches to overhead automatically. Depth ControlNet is not needed
+  for lying poses; it only becomes relevant for front low-angle
+  foreshortened shots.
+
+![Lying-pose camera comparison](cn-test2-sheet.jpg)
