@@ -63,6 +63,13 @@ canvas{display:block}</style></head><body>
 <button id="exportDepth" type="button">export Depth PNG</button>
 <button id="exportOpenPose" type="button">export OpenPose PNG</button>
 <hr>
+<div style="font-size:12px">camera preset (lying poses: overhead)</div>
+<button id="camOverhead" type="button">overhead</button>
+<button id="camOblique" type="button">oblique 45</button>
+<button id="camSide" type="button">side</button>
+<button id="camFront" type="button">front</button>
+<button id="camFit" type="button">auto-frame fit 85%</button>
+<hr>
 <button id="exportPose" type="button">export pose JSON</button>
 <label>import <input id="importPose" type="file" accept="application/json,.json"></label>
 <div id="status" style="font-size:12px"></div></div>
@@ -80,7 +87,7 @@ const cam=new THREE.PerspectiveCamera(40,innerWidth/innerHeight,0.1,50);
 cam.position.set(0,1.0,3.4);
 const renderer=new THREE.WebGLRenderer({antialias:true});
 renderer.setSize(innerWidth,innerHeight); document.body.appendChild(renderer.domElement);
-const controls=new OrbitControls(cam,renderer.domElement);
+let controls=new OrbitControls(cam,renderer.domElement);
 controls.target.set(0,0.8,0);
 scene.add(new THREE.HemisphereLight(0xffffff,0x444444,1.6));
 const sun=new THREE.DirectionalLight(0xffffff,2.2);
@@ -504,6 +511,89 @@ function exportDepth(download=true){
   setStatus('Depth PNG '+w+'x'+h+' near '+near.toFixed(2)+' far '+far.toFixed(2));
   return{dataUrl:url,width:w,height:h,near,far};
 }
+// Camera presets + auto-frame (three-party consensus 2026-12-11, measured):
+// supine from the front camera collapses the body axis into the view axis
+// (skeleton bbox 37.7% x 15.5%) and ControlNet does not follow position or
+// scale, even after 2D crop-and-enlarge. An overhead camera puts the body
+// axis in the image plane (bbox 66.1% x 77.0%) and following was measured
+// on 3 seeds (2 full, 1 partial) plus a distinctive raised-arm/knee-up
+// pose. Auto-frame moves the 3D camera (dolly + pan), never 2D scaling,
+// so OpenPose and Depth exports stay on the same camera.
+function bodyFrame(){
+  const pts=cocoPoints();
+  const hip=pts[8].clone().add(pts[11]).multiplyScalar(0.5);
+  const center=pts.reduce((a,p)=>a.add(p),new THREE.Vector3())
+    .multiplyScalar(1/pts.length);
+  return{pts,center,axis:pts[0].clone().sub(hip),
+    side:pts[5].clone().sub(pts[2])};
+}
+function autoFrame(fill=0.85){
+  const{w,h}=exportDims();
+  let bw=0,bh=0;
+  for(let i=0;i<4;i++){
+    cam.lookAt(controls.target);
+    const proj=projectPoints(cocoPoints(),exportCamera(w,h),w,h)
+      .filter(Boolean);
+    const xs=proj.map(p=>p.x),ys=proj.map(p=>p.y);
+    const minx=Math.min(...xs),maxx=Math.max(...xs);
+    const miny=Math.min(...ys),maxy=Math.max(...ys);
+    bw=(maxx-minx)/w;bh=(maxy-miny)/h;
+    const cur=Math.max(bw,bh);if(cur<=0)break;
+    const cx=((minx+maxx)/2)/w-0.5,cy=((miny+maxy)/2)/h-0.5;
+    const dist=cam.position.distanceTo(controls.target);
+    const halfH=Math.tan(THREE.MathUtils.degToRad(cam.fov/2))*dist;
+    const right=new THREE.Vector3(1,0,0).applyQuaternion(cam.quaternion);
+    const up=new THREE.Vector3(0,1,0).applyQuaternion(cam.quaternion);
+    const shift=right.multiplyScalar(cx*2*halfH*(w/h))
+      .add(up.multiplyScalar(-cy*2*halfH));
+    cam.position.add(shift);controls.target.add(shift);
+    const dir=cam.position.clone().sub(controls.target);
+    // keep clear of the near plane (0.1) on extreme fits
+    const scale=Math.max(cur/fill,0.4/Math.max(dist,1e-6));
+    cam.position.copy(controls.target).addScaledVector(dir,scale);
+    cam.lookAt(controls.target);controls.update();
+  }
+  setStatus('auto-frame bbox '+(bw*100).toFixed(1)+'% x '+
+    (bh*100).toFixed(1)+'%');
+  return{bw,bh};
+}
+// OrbitControls captures camera.up at construction (its internal quat),
+// so changing up for the overhead preset without recreating controls
+// breaks drag rotation afterwards (Gemini review 2026-12-11).
+function resetControls(){
+  const target=controls.target.clone();
+  controls.dispose();
+  controls=new OrbitControls(cam,renderer.domElement);
+  controls.target.copy(target);
+  if(window.__pm)window.__pm.controls=controls;
+}
+function setCameraPreset(name){
+  if(name==='front'){
+    cam.up.set(0,1,0);cam.position.set(0,1.0,3.4);
+    controls.target.set(0,0.8,0);resetControls();
+    cam.lookAt(controls.target);controls.update();
+    setStatus('camera front (default)');return;
+  }
+  const{center,axis,side}=bodyFrame();
+  const horiz=(v,fb)=>{const u=v.clone();u.y=0;
+    return u.lengthSq()<1e-6?fb.clone():u.normalize();};
+  let dir,up=new THREE.Vector3(0,1,0);
+  if(name==='overhead'){
+    dir=new THREE.Vector3(0,1,0);
+    up=horiz(axis,new THREE.Vector3(0,0,-1));
+  }else if(name==='oblique'){
+    dir=horiz(axis.clone().negate(),new THREE.Vector3(0,0,1))
+      .add(new THREE.Vector3(0,1,0)).normalize();
+  }else{ // side
+    dir=horiz(side,new THREE.Vector3(1,0,0));
+  }
+  cam.up.copy(up);
+  controls.target.copy(center);resetControls();
+  cam.position.copy(center).addScaledVector(dir,2.6);
+  cam.lookAt(controls.target);controls.update();
+  autoFrame(0.85);
+  setStatus('camera '+name+' + auto-frame');
+}
 function exportPose(){
   const pose={format:'posemannequin-pose',version:1,
     coordinateSystem:'glTF/Three.js right-handed, Y-up, meters',
@@ -555,6 +645,11 @@ document.getElementById('resetAll').onclick=()=>{
 document.getElementById('exportPose').onclick=exportPose;
 document.getElementById('exportDepth').onclick=()=>exportDepth(true);
 document.getElementById('exportOpenPose').onclick=()=>exportOpenPose(true);
+document.getElementById('camOverhead').onclick=()=>setCameraPreset('overhead');
+document.getElementById('camOblique').onclick=()=>setCameraPreset('oblique');
+document.getElementById('camSide').onclick=()=>setCameraPreset('side');
+document.getElementById('camFront').onclick=()=>setCameraPreset('front');
+document.getElementById('camFit').onclick=()=>autoFrame(0.85);
 document.getElementById('importPose').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
   try{importPose(JSON.parse(await f.text()));}
@@ -584,7 +679,8 @@ new GLTFLoader().parse(bin.buffer,'',g=>{
   buildIkUi();
   window.__pm={mesh,bones,scene,cam,controls,exportPose,importPose,restQ,solveIk,IK_CHAINS,
     clampBone,applyConstraints,applyGrounding,soleMinY,limitFor,setDeltaDeg,deltaDeg,
-    exportDepth,exportOpenPose,cocoPoints,renderer,grid};
+    exportDepth,exportOpenPose,cocoPoints,renderer,grid,
+    setCameraPreset,autoFrame};
   console.log('loaded bones',Object.keys(bones).length,'morphs',Object.keys(names));
   setStatus('loaded '+Object.keys(bones).length+' bones');
 });
@@ -601,7 +697,11 @@ document.getElementById('pose').onchange=e=>{
     const g=applyGrounding();
     setStatus('pose '+e.target.value+(g.skipped?' (ground skipped: lying)':
       g.lift>0?' ground lift '+(g.lift*1000).toFixed(0)+'mm':''));
-    syncSliders();}
+    syncSliders();
+    // Lying poses export from overhead: front-camera foreshortening was
+    // measured not to follow in ControlNet (2026-12-11).
+    setCameraPreset(e.target.value==='standing'?'front':
+      e.target.value==='side'?'side':'overhead');}
 };
 addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;
   cam.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
