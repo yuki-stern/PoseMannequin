@@ -105,3 +105,16 @@ Grok（xAI）とGeminiとの三者で設計・コードレビューしながら�
 
 MIT License (see `LICENSE`). Proposed — the author confirms the final
 license on publication.
+
+- **Phase 2 ControlNet check (measured 2026-12-11):** viewer-exported
+  OpenPose PNGs fed to local ComfyUI (OpenPoseXL2, Illustrious-XL-v2.0,
+  strength 0.9, 832x1216). Standing pose followed the skeleton (arms
+  and legs as exported, no missing/swapped limbs). Supine exported
+  from the front camera did not follow: the foreshortened skeleton is
+  small (bbox height 15.5% of frame) and 2D-ambiguous, and enlarging
+  it did not fix follow-through. Lying poses need a top-down camera
+  preset / auto-framed export. No twist breakage was measured, so
+  swing-twist work stays on hold. Depth follow-through is unmeasured
+  (no Depth ControlNet model installed locally yet).
+
+![ControlNet follow-through check](cn-test-sheet.jpg)
