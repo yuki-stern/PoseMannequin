@@ -136,3 +136,23 @@ license on publication.
   foreshortened shots.
 
 ![Lying-pose camera comparison](cn-test2-sheet.jpg)
+
+- **Phase 2 face points A/B + extra poses (measured 2026-12-11,
+  round 3):** the face-point frame now follows the head bone's own
+  rotation (rest shoulder frame rotated by the head world-quaternion
+  delta). Before the fix a ±40° neck/head turn moved the exported
+  face points by exactly zero; after it, a 45° turn moves the nose
+  0.076 m sideways, with standing Depth (114,041 px, max 244) and
+  supine overhead bbox (73.3% x 85.0%) unchanged. A face-mode
+  selector (full 18 / nose only / none) was added for A/B testing.
+  Standing and 45° head-turn skeletons in all three modes x 3 seeds
+  (plus a "looking to the right" prompt variant x 3 modes x 3 seeds)
+  showed no face collapse and no measurable difference between
+  modes; head direction is not controlled by the skeleton alone, and
+  the prompt tag tends to rotate the whole body. Default stays full
+  18. Chair sitting, side-profile standing, and one-arm-raised poses
+  all followed the skeleton (3/3 each, no missing/swapped limbs).
+
+![Face points A/B](cn-test3-sheet-face.jpg)
+
+![Extra pose follow-through](cn-test3-sheet-poses.jpg)
