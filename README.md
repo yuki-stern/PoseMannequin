@@ -43,6 +43,22 @@ image generation (ComfyUI / Stable Diffusion).
 
 ![Depth and OpenPose export samples](export-sheet.jpg)
 
+- **Phase 2 offline (done):** the viewer is now fully self-contained.
+  Three.js r160 (`three.module.js`, `GLTFLoader`, `OrbitControls`, and
+  its transitive `BufferGeometryUtils` import) is inlined as base64
+  `data:` URIs in an import map, next to the embedded GLB, so
+  `posemannequin-viewer.html` (4.0 MB) opens from `file://` with no
+  network at all — verified in Chrome with network emulation set to
+  offline: 53 bones loaded, zero resource requests, zero console
+  errors, and Depth/OpenPose export numbers identical to the CDN
+  version (Depth non-black 114,041 px max 244, OpenPose 18/18,
+  JSON round-trip error 4.7e-8 at 832x1216). Rebuild with
+  `python build_viewer.py` (pinned `vendor/three-0.160.0/` sources,
+  sha256-checked; Three.js MIT license text is kept in the generated
+  file header and in `vendor/three-0.160.0/LICENSE`).
+
+![Offline viewer, standing pose, network blocked](offline-test-2026-12-11.png)
+
 ## v0.1 features
 
 - Forward-kinematics (FK) joint dragging — drag a joint, its children follow.
