@@ -156,3 +156,24 @@ license on publication.
 ![Face points A/B](cn-test3-sheet-face.jpg)
 
 ![Extra pose follow-through](cn-test3-sheet-poses.jpg)
+
+- **Phase 2 presets + sole contact points (measured 2026-12-11,
+  round 4):** seven practical pose presets (chair sitting, one arm
+  raised, both arms up, kneeling, leaning forward, walking, tiptoe)
+  as FK delta tables + root height + camera, applied after a full
+  reset with auto-frame. All seven followed the skeleton in local
+  ComfyUI (same model, strength 0.9, 832x1216, 2 seeds each, no
+  missing/swapped limbs). Grounding now uses four sole contact
+  points per foot (heel / sole / ball / toe tip, mesh-measured:
+  toe tip 0.061 m ahead of the ball bone) rotated by each bone's
+  world-quaternion delta, replacing the single fixed offset; on
+  tiptoe the ground lift is 74.7 mm vs 54 mm with the old offset,
+  a 20.7 mm error removed. Also added: one-click OpenPose + Depth
+  + pose JSON export, skeleton line-width selector (thin /
+  standard / thick — measured no visible follow-through difference,
+  standard stays default), and camera FOV presets (55° / 40° /
+  25°, default 40° unchanged; auto-frame keeps the 85% bbox).
+  Regression unchanged: standing Depth 114,041 px max 244, supine
+  overhead bbox 73.3% x 85.0%, JSON round-trip error 4.7e-8.
+
+![Pose presets follow-through](cn-test4-sheet-presets.jpg)
